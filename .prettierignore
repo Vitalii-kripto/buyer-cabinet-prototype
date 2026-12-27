@@ -10,3 +10,6 @@ package-lock.json
 
 # Preserve original training fixture byte-for-byte.
 src/data/order.json
+
+# Backend has separate Python tooling; preserve fixtures and ignore virtualenv.
+backend/

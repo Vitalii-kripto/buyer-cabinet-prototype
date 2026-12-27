@@ -1,0 +1,27 @@
+name: buyer-cabinet-v2
+services:
+  db:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    container_name: buyer-cabinet-v2-db
+    environment:
+      POSTGRES_USER: buyer
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set local password}
+      POSTGRES_DB: buyer_cabinet
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - buyer-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U buyer -d buyer_cabinet"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  buyer-data:
+    name: buyer-cabinet-v2-data
+networks:
+  default:
+    name: buyer-cabinet-v2-net
+    ipam:
+      config:
+        - subnet: ${BUYER_DB_SUBNET:-10.223.245.0/28}

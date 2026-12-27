@@ -1,0 +1,64 @@
+name: Verify full-stack
+
+on:
+  push:
+    branches: [main, feature/backend]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: buyer
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: buyer_cabinet_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U buyer -d buyer_cabinet_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgresql+psycopg://buyer:ci-test-only@127.0.0.1:55432/buyer_cabinet_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - working-directory: backend
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m alembic upgrade head
+          python -m app.seed
+          python -m pytest -q
+      - run: npx playwright install chromium --only-shell --with-deps
+      - name: Browser acceptance with PostgreSQL
+        run: |
+          (cd backend && python -m uvicorn app.main:app --host 127.0.0.1 --port 8000) > /tmp/buyer-api.log 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8000/api/v1/health; then break; fi
+            sleep 1
+          done
+          curl --fail http://127.0.0.1:8000/api/v1/health
+          npm run test:e2e

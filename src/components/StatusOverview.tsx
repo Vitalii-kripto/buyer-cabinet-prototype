@@ -1,54 +1,20 @@
+import { useEffect, useState } from 'react';
 import { Check, ArrowRight } from 'lucide-react';
-import { stages } from '../order';
-import type { Stage } from '../order';
+import type { Snapshot } from '../api';
 
-export default function StatusOverview({ stage }: { stage: Stage }) {
-  const currentIndex = stages.findIndex((entry) => entry.id === stage);
-  const current = stages[currentIndex];
+export default function StatusOverview({ snapshot }: { snapshot: Snapshot }) {
+  const index = snapshot.stages.findIndex((s) => s.id === snapshot.stage),
+    current = snapshot.stages[index];
   return (
     <section
       className="cabinet-panel cabinet-status"
       aria-labelledby="processing-heading"
     >
-      <p className="cabinet-eyebrow">Обработка заявки</p>
+      <p className="cabinet-eyebrow">
+        Этап {index + 1} из {snapshot.stages.length}
+      </p>
       <h2 id="processing-heading">{current.label}</h2>
       <p className="cabinet-description">{current.description}</p>
-      <ol
-        className="cabinet-steps"
-        role="list"
-        aria-label="Этапы обработки заявки"
-      >
-        {stages.map((entry, index) => {
-          const state =
-            index < currentIndex
-              ? 'done'
-              : index === currentIndex
-                ? 'current'
-                : 'future';
-          return (
-            <li
-              key={entry.id}
-              className={`cabinet-step cabinet-step--${state}`}
-              aria-current={state === 'current' ? 'step' : undefined}
-            >
-              <span className="cabinet-step-marker">
-                <span>{index + 1}</span>
-                {state === 'done' && <Check size={14} aria-hidden="true" />}
-              </span>
-              <div className="cabinet-step-copy">
-                <span className="cabinet-step-name">{entry.label}</span>
-                <span className="cabinet-step-state">
-                  {state === 'done'
-                    ? 'Пройден'
-                    : state === 'current'
-                      ? 'Текущий'
-                      : 'Далее'}
-                </span>
-              </div>
-            </li>
-          );
-        })}
-      </ol>
       <dl className="cabinet-next">
         <div>
           <dt>
@@ -61,6 +27,87 @@ export default function StatusOverview({ stage }: { stage: Stage }) {
           <dd>{current.action}</dd>
         </div>
       </dl>
+    </section>
+  );
+}
+export function StageTimeline({
+  snapshot,
+  open,
+  onToggle,
+}: {
+  snapshot: Snapshot;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const index = snapshot.stages.findIndex((s) => s.id === snapshot.stage);
+  const [wide, setWide] = useState(
+    () => matchMedia('(min-width: 1024px)').matches,
+  );
+  useEffect(() => {
+    const q = matchMedia('(min-width: 1024px)');
+    const update = () => setWide(q.matches);
+    q.addEventListener('change', update);
+    return () => q.removeEventListener('change', update);
+  }, []);
+  return (
+    <section
+      className="cabinet-panel cabinet-timeline"
+      aria-labelledby="timeline-heading"
+    >
+      <h2 id="timeline-heading">Этапы обработки</h2>
+      {!wide && (
+        <button
+          type="button"
+          className="cabinet-control cabinet-disclosure"
+          aria-expanded={open}
+          aria-controls="buyer-timeline"
+          onClick={onToggle}
+        >
+          Все этапы обработки · {index + 1} из {snapshot.stages.length}{' '}
+          <span aria-hidden="true">{open ? '−' : '+'}</span>
+        </button>
+      )}
+      <div id="buyer-timeline" hidden={!wide && !open}>
+        <ol
+          className="cabinet-steps"
+          role="list"
+          aria-label="Этапы обработки заявки"
+        >
+          {snapshot.stages.map((entry, i) => {
+            const state =
+              i < index ? 'done' : i === index ? 'current' : 'future';
+            return (
+              <li
+                key={entry.id}
+                className={'cabinet-step cabinet-step--' + state}
+                aria-current={state === 'current' ? 'step' : undefined}
+              >
+                <span className="cabinet-step-marker">
+                  <span>{i + 1}</span>
+                  {state === 'done' && <Check size={14} aria-hidden="true" />}
+                </span>
+                <div className="cabinet-step-copy">
+                  <span className="cabinet-step-name">{entry.label}</span>
+                  <span className="cabinet-step-state">
+                    {state === 'done'
+                      ? 'Пройден'
+                      : state === 'current'
+                        ? 'Текущий'
+                        : i === index + 1
+                          ? 'Следующий'
+                          : 'Предстоит'}
+                  </span>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+        <p className="cabinet-eyebrow">
+          {snapshot.sessionId
+            ? 'Этапы до начала сессии показаны как предшествующие.'
+            : 'Предыдущие этапы показаны в демонстрации, без записей истории.'}
+        </p>
+      </div>
     </section>
   );
 }

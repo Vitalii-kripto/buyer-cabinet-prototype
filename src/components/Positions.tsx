@@ -1,5 +1,6 @@
 import { CheckCircle, Clock } from 'lucide-react';
-import { moneyText, type Item } from '../order';
+import { moneyText } from '../order-format';
+import type { Item } from '../types';
 import './positions.css';
 
 function PositionStatus({ status }: { status: Item['status'] }) {

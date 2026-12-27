@@ -1,7 +1,6 @@
-import { order } from '../order';
+import type { Snapshot } from '../api';
 
-export default function PayerDetails() {
-  const { payer } = order;
+export default function PayerDetails({ payer }: { payer: Snapshot['payer'] }) {
   return (
     <section className="cabinet-payer" aria-labelledby="payer-heading">
       <h2 id="payer-heading">Реквизиты плательщика</h2>

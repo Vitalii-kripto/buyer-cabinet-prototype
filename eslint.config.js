@@ -13,6 +13,7 @@ export default tseslint.config(
       '.ai_evidence',
       '.serena',
       '.local',
+      'backend/**',
     ],
   },
   js.configs.recommended,
