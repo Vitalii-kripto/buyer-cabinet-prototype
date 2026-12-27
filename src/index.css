@@ -629,3 +629,36 @@ body {
     margin-top: var(--space-3);
   }
 }
+
+/* V3: order-first header and actual status timestamp. */
+.cabinet-role-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target-min);
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-primary);
+  font-size: var(--font-size-sm);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.cabinet-role-link svg {
+  flex: none;
+}
+.cabinet-last-change {
+  margin-top: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+.cabinet-page-title {
+  font-size: var(--font-size-display);
+  font-weight: var(--weight-bold);
+}
+@media (max-width: 599px) {
+  .cabinet-role-link {
+    padding-inline: 0;
+  }
+  .cabinet-header-inner {
+    gap: var(--space-1) var(--space-3);
+  }
+}

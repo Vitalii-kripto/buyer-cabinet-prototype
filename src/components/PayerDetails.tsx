@@ -27,9 +27,6 @@ export default function PayerDetails({ payer }: { payer: Snapshot['payer'] }) {
             <dd>{payer.email}</dd>
           </div>
         </dl>
-        <p className="cabinet-payer-note">
-          Вымышленные учебные реквизиты. Не для реальных платежей.
-        </p>
       </div>
     </section>
   );

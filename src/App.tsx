@@ -1,144 +1,189 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Package } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Package, ExternalLink } from 'lucide-react';
+import { ApiError, advance, downloadInvoice, getSession } from './api';
+import type { Snapshot } from './api';
+import { stageIds, stageLabels } from './types';
 import {
-  ApiError,
-  advance,
-  createSession,
-  downloadInvoice,
-  getDemo,
-  getSession,
-} from './api';
-import type { Snapshot, Stage } from './api';
-import { sessionCredentialsSchema, stageIds, stageLabels } from './types';
-import type { SessionCredentials } from './types';
+  openWorkspace,
+  rawWorkspace,
+  readWorkspace,
+  replaceWorkspace,
+  workspaceKey,
+  workspaceMatches,
+  WorkspaceError,
+} from './workspace';
+import type { Workspace } from './workspace';
 import StatusOverview, { StageTimeline } from './components/StatusOverview';
 import InvoiceSummary from './components/InvoiceSummary';
 import PayerDetails from './components/PayerDetails';
 import Positions from './components/Positions';
 import EmployeePanel from './components/EmployeePanel';
 
-const storageKey = 'buyer-cabinet-v2-session';
 type Role = 'buyer' | 'employee';
-const currentRole = (): Role =>
+const roleFromHash = (): Role =>
   location.hash === '#/employee' ? 'employee' : 'buyer';
-function restoreSession(): {
-  session: SessionCredentials | null;
-  invalid: boolean;
-  storageWarning: boolean;
-} {
-  let raw: string | null;
-  try {
-    raw = sessionStorage.getItem(storageKey);
-  } catch {
-    return { session: null, invalid: false, storageWarning: true };
-  }
-  if (raw === null)
-    return { session: null, invalid: false, storageWarning: false };
-  try {
-    return {
-      session: sessionCredentialsSchema.parse(JSON.parse(raw)),
-      invalid: false,
-      storageWarning: false,
-    };
-  } catch {
-    return { session: null, invalid: true, storageWarning: false };
-  }
-}
-function message(
-  error: unknown,
-  operation: 'read' | 'create' | 'advance' | 'download',
-): string {
-  const status = error instanceof ApiError ? error.status : 0;
-  if (status === 429)
-    return 'Сейчас достигнут лимит учебных сессий. Попробуйте позже.';
-  if (status === 403)
-    return 'В этой сессии доступен только просмотр. Изменение этапа недоступно.';
-  if (operation === 'advance')
-    return status === 409
-      ? 'Состояние сессии изменилось. Обновите данные перед следующим действием.'
-      : 'Не удалось подтвердить сохранение этапа. Обновите данные, чтобы проверить результат.';
-  if (operation === 'create')
-    return 'Не удалось подтвердить создание сессии. Возможно, она уже создана на сервере. Новый запрос может создать отдельную сессию.';
-  if (operation === 'download')
-    return 'Не удалось скачать счёт. Повторите попытку.';
-  return 'Не удалось получить актуальные данные. Проверьте соединение и повторите.';
-}
-const inaccessible = (e: unknown) =>
+const unavailable = (e: unknown) =>
   e instanceof ApiError && (e.status === 401 || e.status === 404);
-
+const workspaceMessage = (e: unknown) =>
+  e instanceof WorkspaceError
+    ? e.kind === 'unsupported'
+      ? 'Не удалось открыть заявку: браузер не предоставил доступ к общему хранилищу или блокировке. Проверьте настройки браузера и повторите.'
+      : e.kind === 'invalid' || e.kind === 'expired'
+        ? 'Доступ к сохранённой заявке недоступен. Откройте заявку заново.'
+        : e.kind === 'changed'
+          ? 'Заявка изменилась в другой вкладке. Повторите открытие.'
+          : 'Не удалось подтвердить открытие заявки. Повторная попытка может создать новую отдельную запись.'
+    : 'Не удалось открыть заявку. Проверьте соединение и повторите.';
+type OpenError = { message: string; reopen: boolean; expected: string | null };
+function errorState(e: unknown): OpenError {
+  let expected: string | null = null;
+  try {
+    expected = rawWorkspace();
+  } catch {
+    /* unavailable storage */
+  }
+  return {
+    message: workspaceMessage(e),
+    reopen:
+      e instanceof WorkspaceError &&
+      (e.kind === 'invalid' || e.kind === 'expired'),
+    expected,
+  };
+}
 export default function App() {
-  const [role, setRole] = useState<Role>(currentRole);
-  const [restored] = useState(restoreSession);
-  const [session, setSession] = useState<SessionCredentials | null>(
-    restored.session,
-  );
-  const [invalid, setInvalid] = useState(restored.invalid);
-  const [storageWarning, setStorageWarning] = useState(restored.storageWarning);
-  const [navigationWarning, setNavigationWarning] = useState(false);
-  const [readOnly, setReadOnly] = useState(false);
-  const headingRef = useRef<HTMLHeadingElement>(null);
-  const focusNext = useRef(false);
-  const mutationRef = useRef(false);
-  const abortWorkspace = useRef<(() => void) | null>(null);
-  const roleRef = useRef(role);
+  const [role, setRole] = useState<Role>(roleFromHash);
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [failure, setFailure] = useState<OpenError | null>(null);
+  const [opening, setOpening] = useState(true);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const current = useRef<Workspace | null>(null);
+  const generation = useRef(0);
+  const operation = useRef(false);
+  const cancelActive = useRef<(() => void) | null>(null);
+  const mounted = useRef(false);
+
+  function adopt(next: Workspace) {
+    if (!workspaceMatches(next.raw)) return;
+    if (current.current?.raw !== next.raw) {
+      cancelActive.current?.();
+      current.current = next;
+      setWorkspace(next);
+    }
+    setFailure(null);
+    setResetError(null);
+    setOpening(false);
+  }
+  function fail(e: unknown) {
+    cancelActive.current?.();
+    current.current = null;
+    setWorkspace(null);
+    setFailure(errorState(e));
+    setOpening(false);
+  }
+  // A storage notification is only an invalidation: reread actual storage, never use event.newValue as state.
   useEffect(() => {
-    if (restored.invalid) {
+    mounted.current = true;
+    const mine = ++generation.current;
+    const sync = () => {
       try {
-        sessionStorage.removeItem(storageKey);
-      } catch {
-        setStorageWarning(true);
+        const next = readWorkspace();
+        if (current.current?.raw === next.raw) return;
+        generation.current++;
+        adopt(next);
+      } catch (e) {
+        generation.current++;
+        fail(e);
       }
-    }
-  }, [restored]);
-  useEffect(() => {
-    const onHash = () => {
-      const next = currentRole();
-      if (next === roleRef.current) return;
-      if (mutationRef.current) setNavigationWarning(true);
-      abortWorkspace.current?.();
-      roleRef.current = next;
-      focusNext.current = true;
-      setRole(next);
     };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === workspaceKey || e.key === null) sync();
+    };
+    const onHash = () => setRole(roleFromHash());
+    window.addEventListener('storage', onStorage);
     window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    void openWorkspace()
+      .then((next) => {
+        if (mounted.current && generation.current === mine) {
+          if (workspaceMatches(next.raw)) adopt(next);
+          else sync();
+        }
+      })
+      .catch((e) => {
+        if (mounted.current && generation.current === mine) fail(e);
+      });
+    return () => {
+      mounted.current = false;
+      // Invalidate the latest operation and cancel the currently mounted order.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      generation.current++;
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      cancelActive.current?.();
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('hashchange', onHash);
+    };
   }, []);
-  useEffect(() => {
-    if (focusNext.current) {
-      headingRef.current?.focus();
-      focusNext.current = false;
-    }
-  }, [role]);
-  function saveSession(next: SessionCredentials | null) {
-    let failed = false;
+  async function retry(reopen: boolean) {
+    if (operation.current) return;
+    const expected = failure?.expected ?? null;
+    operation.current = true;
+    const mine = ++generation.current;
+    setOpening(true);
+    setFailure(null);
     try {
-      if (next) sessionStorage.setItem(storageKey, JSON.stringify(next));
-      else sessionStorage.removeItem(storageKey);
-    } catch {
-      failed = true;
+      const next = await (reopen
+        ? replaceWorkspace(expected, 'matching')
+        : openWorkspace());
+      if (mounted.current && mine === generation.current) {
+        if (workspaceMatches(next.raw)) adopt(next);
+        else adopt(readWorkspace());
+      }
+    } catch (e) {
+      if (mounted.current && mine === generation.current) fail(e);
+    } finally {
+      operation.current = false;
     }
-    setStorageWarning(failed);
-    setSession(next);
-    setReadOnly(false);
   }
-  function expire() {
-    abortWorkspace.current?.();
-    saveSession(null);
-    setInvalid(true);
-  }
-  function leave() {
-    abortWorkspace.current?.();
-    saveSession(null);
-    setInvalid(false);
-  }
-  function navigate(event: React.MouseEvent<HTMLAnchorElement>) {
+  async function reset() {
+    const before = current.current;
+    if (role !== 'employee' || !before || operation.current) return;
+    // Capture the exact identity before confirmation; competing reset calls compare it under the lock.
     if (
-      mutationRef.current &&
       !window.confirm(
-        'Запрос мог сохраниться на сервере. Перейти на другую страницу?',
+        'Начать обработку заново? Откроется новая запись с этапом «Заявка получена» в обеих вкладках. Предыдущая запись сохранится.',
       )
     )
-      event.preventDefault();
+      return;
+    operation.current = true;
+    setResetting(true);
+    setResetError(null);
+    const mine = ++generation.current;
+    try {
+      const next = await replaceWorkspace(before.raw, 'received');
+      if (mounted.current && mine === generation.current) {
+        if (workspaceMatches(next.raw)) adopt(next);
+        else adopt(readWorkspace());
+      }
+    } catch (e) {
+      if (mounted.current && mine === generation.current)
+        setResetError(workspaceMessage(e) + ' Предыдущая заявка сохранена.');
+    } finally {
+      operation.current = false;
+      if (mounted.current) setResetting(false);
+    }
+  }
+  function expired(raw: string) {
+    if (current.current?.raw !== raw || !workspaceMatches(raw)) return;
+    generation.current++;
+    cancelActive.current?.();
+    current.current = null;
+    setWorkspace(null);
+    setOpening(false);
+    setFailure({
+      message: 'Доступ к заявке недоступен или истёк. Откройте заявку заново.',
+      reopen: true,
+      expected: raw,
+    });
   }
   return (
     <>
@@ -148,584 +193,416 @@ export default function App() {
             <span className="cabinet-brand-icon">
               <Package size={20} aria-hidden="true" />
             </span>
-            <span>Кабинет покупателя</span>
+            <span>
+              {role === 'buyer' ? 'Кабинет покупателя' : 'Кабинет сотрудника'}
+            </span>
           </div>
-          <span className="cabinet-header-note">Учебный прототип</span>
-          <nav className="cabinet-nav" aria-label="Режим кабинета">
-            <a
-              href="#/"
-              aria-current={role === 'buyer' ? 'page' : undefined}
-              onClick={navigate}
-            >
-              Покупатель
-            </a>
-            <a
-              href="#/employee"
-              aria-current={role === 'employee' ? 'page' : undefined}
-              onClick={navigate}
-            >
-              Сотрудник
-            </a>
-          </nav>
+          <a
+            className="cabinet-role-link"
+            href={role === 'buyer' ? '#/employee' : '#/'}
+            target="_blank"
+            rel="noopener"
+            aria-label={
+              role === 'buyer'
+                ? 'Кабинет сотрудника (новая вкладка)'
+                : 'Кабинет покупателя (новая вкладка)'
+            }
+          >
+            {role === 'buyer' ? 'Кабинет сотрудника' : 'Кабинет покупателя'}{' '}
+            <ExternalLink size={14} aria-hidden="true" />
+          </a>
         </div>
       </header>
       <main className="cabinet-main">
-        {storageWarning && (
-          <p role="alert" className="cabinet-error">
-            Хранилище вкладки недоступно. Восстановление сессии после обновления
-            не гарантируется.
-          </p>
-        )}
-        {navigationWarning && (
-          <p role="status" className="cabinet-stale">
-            Запрос мог сохраниться на сервере. Текущее состояние проверяется при
-            обновлении.{' '}
-            <button
-              type="button"
-              className="cabinet-control"
-              onClick={() => setNavigationWarning(false)}
-            >
-              Понятно
-            </button>
-          </p>
-        )}
-        {invalid ? (
-          <>
-            <h1 ref={headingRef} tabIndex={-1}>
-              Учебная сессия недоступна
-            </h1>
-            <p role="alert" className="cabinet-error">
-              Сессия недоступна или срок её действия истёк. Создайте новую
-              сессию или вернитесь к публичному просмотру.
-            </p>
-            <div className="cabinet-controls">
-              <a
-                className="cabinet-control"
-                href="#/employee"
-                onClick={() => setInvalid(false)}
-              >
-                Создать учебную сессию
-              </a>
-              <a
-                className="cabinet-control"
-                href="#/"
-                onClick={() => setInvalid(false)}
-              >
-                Публичный просмотр
-              </a>
-            </div>
-          </>
-        ) : (
-          <Workspace
-            key={role + ':' + (session?.sessionId ?? 'public')}
+        {workspace ? (
+          <OrderWorkspace
+            key={workspace.credentials.sessionId + ':' + role}
+            workspace={workspace}
             role={role}
-            session={session}
-            headingRef={headingRef}
-            mutationRef={mutationRef}
-            abortWorkspace={abortWorkspace}
-            readOnly={readOnly}
-            onDenied={() => setReadOnly(true)}
-            onSession={(next) => {
-              saveSession(next);
-              setInvalid(false);
-            }}
-            onExpire={expire}
-            onLeave={leave}
+            resetting={resetting}
+            resetError={resetError}
+            onReset={reset}
+            onDismissResetError={() => setResetError(null)}
+            onExpire={() => expired(workspace.raw)}
+            cancelActive={cancelActive}
           />
+        ) : (
+          <>
+            <h1 className="cabinet-page-title">
+              {role === 'buyer' ? 'Кабинет покупателя' : 'Кабинет сотрудника'}
+            </h1>
+            {opening ? (
+              <p role="status" aria-busy="true">
+                Загружаем заявку…
+              </p>
+            ) : (
+              failure && (
+                <div className="cabinet-error" role="alert">
+                  <p>{failure.message}</p>
+                  <button
+                    type="button"
+                    className="cabinet-control"
+                    onClick={() => void retry(failure.reopen)}
+                  >
+                    {failure.reopen ? 'Открыть заявку заново' : 'Повторить'}
+                  </button>
+                </div>
+              )
+            )}
+          </>
         )}
         <footer className="cabinet-footer">
-          Учебный прототип · данные вымышлены · настоящих платежей и отгрузок
-          нет
+          Действия не инициируют реальные платежи и отгрузки.
         </footer>
       </main>
     </>
   );
 }
 
-type WorkspaceProps = {
+type Props = {
+  workspace: Workspace;
   role: Role;
-  session: SessionCredentials | null;
-  headingRef: React.RefObject<HTMLHeadingElement | null>;
-  mutationRef: React.RefObject<boolean>;
-  abortWorkspace: React.RefObject<(() => void) | null>;
-  readOnly: boolean;
-  onDenied: () => void;
-  onSession: (s: SessionCredentials) => void;
+  resetting: boolean;
+  resetError: string | null;
+  onReset: () => void;
+  onDismissResetError: () => void;
   onExpire: () => void;
-  onLeave: () => void;
+  cancelActive: React.RefObject<(() => void) | null>;
 };
-function Workspace({
+function OrderWorkspace({
+  workspace,
   role,
-  session,
-  headingRef,
-  mutationRef,
-  abortWorkspace,
-  readOnly,
-  onDenied,
-  onSession,
+  resetting,
+  resetError,
+  onReset,
+  onDismissResetError,
   onExpire,
-  onLeave,
-}: WorkspaceProps) {
-  const [stage, setStage] = useState<Stage>('matching');
+  cancelActive,
+}: Props) {
+  const { raw, credentials } = workspace;
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [busy, setBusy] = useState(role === 'buyer' || !!session);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(true);
   const [fresh, setFresh] = useState(false);
+  const [denied, setDenied] = useState(false);
+  const [notice, setNotice] = useState('');
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [timelineOpen, setTimelineOpen] = useState(false);
-  const [reload, setReload] = useState(0);
+  const snapshotRef = useRef<Snapshot | null>(null);
   const readRef = useRef<AbortController | null>(null);
   const writeRef = useRef<AbortController | null>(null);
   const downloadRef = useRef<AbortController | null>(null);
-  const revisionRef = useRef(-1);
-  const token = session
-    ? role === 'employee'
-      ? session.employeeToken
-      : session.readerToken
-    : undefined;
-  const sessionId = session?.sessionId;
+  const active = useRef(false);
+  const resetRef = useRef(resetting);
   const expireRef = useRef(onExpire);
+  const staleRef = useRef(true);
   useEffect(() => {
     expireRef.current = onExpire;
   }, [onExpire]);
-  useLayoutEffect(() => {
-    const abort = () => {
-      readRef.current?.abort();
-      writeRef.current?.abort();
-      downloadRef.current?.abort();
-      mutationRef.current = false;
-    };
-    abortWorkspace.current = abort;
-    return () => {
-      abort();
-      if (abortWorkspace.current === abort) abortWorkspace.current = null;
-    };
-  }, [abortWorkspace, mutationRef]);
   useEffect(() => {
-    if (role === 'employee' && !sessionId) {
-      setBusy(false);
-      return;
+    resetRef.current = resetting;
+  }, [resetting]);
+  const valid = () => active.current && workspaceMatches(raw);
+  function cancelDownload() {
+    downloadRef.current?.abort();
+    downloadRef.current = null;
+    setDownloadBusy(false);
+  }
+  function markStale(message: string) {
+    staleRef.current = true;
+    setFresh(false);
+    setError(message);
+    cancelDownload();
+  }
+  function accept(next: Snapshot) {
+    const previous = snapshotRef.current;
+    if (
+      previous &&
+      (next.revision < previous.revision ||
+        (next.revision === previous.revision && next.stage !== previous.stage))
+    )
+      throw new ApiError(409, 'STALE_RESPONSE');
+    if (!previous || next.revision !== previous.revision) {
+      snapshotRef.current = next;
+      setSnapshot(next);
+      setNotice(
+        stageLabels[next.stage] +
+          '. Подобрано ' +
+          next.view.matched +
+          ' из ' +
+          next.view.count +
+          '.',
+      );
     }
+    staleRef.current = false;
+    setFresh(true);
+    setError(null);
+  }
+  // A routine poll does not invalidate confirmed content while in flight; failure does.
+  async function refresh(explicit = false) {
+    if (!valid() || readRef.current || writeRef.current || resetRef.current)
+      return;
     const controller = new AbortController();
     readRef.current = controller;
-    setBusy(true);
-    setFresh(false);
-    setError(null);
-    setNotice('');
-    const promise =
-      sessionId && token
-        ? getSession(sessionId, token, controller.signal)
-        : getDemo(stage, controller.signal);
-    promise
-      .then((s) => {
-        if (controller.signal.aborted) return;
-        if (sessionId && s.revision < revisionRef.current)
-          throw new ApiError(409, 'STALE_RESPONSE');
-        revisionRef.current = s.revision;
-        setSnapshot(s);
-        setFresh(true);
-      })
-      .catch((e) => {
-        if (controller.signal.aborted) return;
-        if (sessionId && inaccessible(e)) {
-          expireRef.current();
-          return;
-        }
-        setError(message(e, 'read'));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          readRef.current = null;
-          setBusy(false);
-        }
-      });
-    return () => controller.abort();
-  }, [role, sessionId, token, stage, reload]);
-  // The local expiry time only triggers server revalidation; the API decides validity.
-  useEffect(() => {
-    if (!session) return;
-    const remaining = Date.parse(session.expiresAt) - Date.now();
-    if (remaining <= 0) return; // initial GET already validates it
-    let timer: ReturnType<typeof setTimeout>;
-    const revalidate = () => {
-      if (writeRef.current) {
-        timer = setTimeout(revalidate, 250);
+    if (explicit || !snapshotRef.current) {
+      setBusy(true);
+      staleRef.current = true;
+      setFresh(false);
+      cancelDownload();
+    }
+    try {
+      const next = await getSession(
+        credentials.sessionId,
+        role === 'buyer' ? credentials.readerToken : credentials.employeeToken,
+        controller.signal,
+      );
+      if (!controller.signal.aborted && valid()) accept(next);
+    } catch (e) {
+      if (controller.signal.aborted || !valid()) return;
+      if (unavailable(e)) {
+        expireRef.current();
         return;
       }
-      readRef.current?.abort();
-      downloadRef.current?.abort();
-      downloadRef.current = null;
-      setDownloadBusy(false);
-      setSnapshot(null);
-      setFresh(false);
-      setBusy(true);
-      setReload((n) => n + 1);
-    };
-    timer = setTimeout(revalidate, remaining + 100);
-    return () => clearTimeout(timer);
-  }, [session]);
-  function refresh() {
-    if (writeRef.current) return;
-    readRef.current?.abort();
-    downloadRef.current?.abort();
-    downloadRef.current = null;
-    setDownloadBusy(false);
-    setDownloadError(null);
-    setFresh(false);
-    setBusy(true);
-    setReload((n) => n + 1);
-  }
-  function choose(value: Stage) {
-    if (value === stage) return;
-    readRef.current?.abort();
-    downloadRef.current?.abort();
-    downloadRef.current = null;
-    setDownloadBusy(false);
-    setDownloadError(null);
-    setSnapshot(null);
-    setFresh(false);
-    setBusy(true);
-    setStage(value);
-  }
-  async function create(initialStage: 'received' | 'matching') {
-    if (role !== 'employee' || writeRef.current || readRef.current) return;
-    const controller = new AbortController();
-    writeRef.current = controller;
-    mutationRef.current = true;
-    setBusy(true);
-    setError(null);
-    setNotice('Создаём сессию…');
-    try {
-      const result = await createSession(initialStage, controller.signal);
-      if (controller.signal.aborted) return;
-      const { sessionId, readerToken, employeeToken, expiresAt } = result;
-      onSession({ sessionId, readerToken, employeeToken, expiresAt });
-    } catch (e) {
-      if (!controller.signal.aborted) {
-        setError(message(e, 'create'));
-        setNotice('');
-      }
+      markStale(
+        'Не удалось обновить данные. Проверьте соединение и повторите.',
+      );
     } finally {
-      if (!controller.signal.aborted) {
-        writeRef.current = null;
-        mutationRef.current = false;
-        setBusy(false);
+      if (readRef.current === controller) {
+        readRef.current = null;
+        if (valid()) setBusy(false);
       }
     }
   }
+  const refreshRef = useRef(refresh);
+  useEffect(() => {
+    refreshRef.current = refresh;
+  });
+  useEffect(() => {
+    active.current = true;
+    const cancel = () => {
+      active.current = false;
+      readRef.current?.abort();
+      readRef.current = null;
+      writeRef.current?.abort();
+      writeRef.current = null;
+      downloadRef.current?.abort();
+      downloadRef.current = null;
+    };
+    cancelActive.current = cancel;
+    const visibleRefresh = () => {
+      if (document.visibilityState === 'visible') void refreshRef.current();
+    };
+    window.addEventListener('focus', visibleRefresh);
+    document.addEventListener('visibilitychange', visibleRefresh);
+    window.addEventListener('online', visibleRefresh);
+    const interval =
+      role === 'buyer' ? setInterval(visibleRefresh, 5000) : null;
+    const expiryTimer = setTimeout(
+      () => {
+        if (active.current && workspaceMatches(raw)) expireRef.current();
+      },
+      Math.max(0, Date.parse(credentials.expiresAt) - Date.now()),
+    );
+    void refreshRef.current(true);
+    return () => {
+      cancel();
+      if (cancelActive.current === cancel) cancelActive.current = null;
+      window.removeEventListener('focus', visibleRefresh);
+      document.removeEventListener('visibilitychange', visibleRefresh);
+      window.removeEventListener('online', visibleRefresh);
+      if (interval !== null) clearInterval(interval);
+      clearTimeout(expiryTimer);
+    };
+  }, [raw, role, credentials.expiresAt, cancelActive]);
+  // A concurrent reset can adopt a new identity before its lock wait has finished.
+  // If the initial read was skipped while resetting, load the new order once the wait ends.
+  useEffect(() => {
+    if (!resetting && !snapshotRef.current) void refreshRef.current(true);
+  }, [resetting]);
   async function next() {
+    const before = snapshotRef.current;
     if (
       role !== 'employee' ||
-      !session ||
-      !snapshot ||
-      snapshot.sessionId !== session.sessionId ||
-      !fresh ||
-      readOnly ||
-      error ||
-      snapshot.stage === 'shipped' ||
+      !before ||
+      !valid() ||
+      staleRef.current ||
+      denied ||
+      resetRef.current ||
       writeRef.current ||
-      readRef.current
+      before.stage === 'shipped'
     )
       return;
+    readRef.current?.abort();
+    readRef.current = null;
     const controller = new AbortController();
     writeRef.current = controller;
-    mutationRef.current = true;
     setBusy(true);
-    setFresh(false);
     setError(null);
-    setNotice('Сохраняем этап…');
+    staleRef.current = true;
+    setFresh(false);
     try {
       const result = await advance(
-        session.sessionId,
-        session.employeeToken,
-        snapshot.revision,
+        credentials.sessionId,
+        credentials.employeeToken,
+        before.revision,
         controller.signal,
       );
-      if (controller.signal.aborted) return;
-      if (
-        stageIds.indexOf(result.stage) !==
-        stageIds.indexOf(snapshot.stage) + 1
-      )
+      if (controller.signal.aborted || !valid()) return;
+      if (stageIds.indexOf(result.stage) !== stageIds.indexOf(before.stage) + 1)
         throw new ApiError(502, 'INVALID_RESPONSE');
-      revisionRef.current = result.revision;
-      setSnapshot(result);
-      setFresh(true);
-      setNotice('Этап сохранён: ' + stageLabels[result.stage]);
+      accept(result);
     } catch (e) {
-      if (controller.signal.aborted) return;
-      if (inaccessible(e)) {
-        onExpire();
+      if (controller.signal.aborted || !valid()) return;
+      if (unavailable(e)) {
+        expireRef.current();
         return;
       }
-      if (e instanceof ApiError && e.status === 403) onDenied();
-      setNotice('');
-      setError(message(e, 'advance'));
+      if (e instanceof ApiError && e.status === 403) setDenied(true);
+      markStale(
+        e instanceof ApiError && e.status === 409
+          ? 'Состояние заявки изменилось. Обновите данные перед следующим действием.'
+          : 'Не удалось подтвердить изменение. Обновите данные, чтобы проверить результат.',
+      );
     } finally {
-      if (!controller.signal.aborted) {
+      if (writeRef.current === controller) {
         writeRef.current = null;
-        mutationRef.current = false;
-        setBusy(false);
+        if (valid()) setBusy(false);
       }
     }
   }
   async function download() {
+    const before = snapshotRef.current;
     if (
       role !== 'buyer' ||
-      !snapshot ||
-      !fresh ||
-      busy ||
+      !before ||
+      !valid() ||
+      staleRef.current ||
       downloadRef.current ||
-      !snapshot.view.invoiceAvailable
+      !before.view.invoiceAvailable
     )
       return;
     const controller = new AbortController();
     downloadRef.current = controller;
     setDownloadBusy(true);
     setDownloadError(null);
-    setNotice('');
     try {
-      await downloadInvoice(snapshot, session?.readerToken, controller.signal);
-      if (!controller.signal.aborted) setNotice('Файл передан браузеру.');
+      await downloadInvoice(
+        before,
+        credentials.readerToken,
+        controller.signal,
+        () => valid() && !staleRef.current,
+      );
+      if (!controller.signal.aborted && valid())
+        setNotice('Файл передан браузеру.');
     } catch (e) {
-      if (controller.signal.aborted) return;
-      if (session && inaccessible(e)) {
-        onExpire();
+      if (controller.signal.aborted || !valid()) return;
+      if (unavailable(e)) {
+        expireRef.current();
         return;
       }
-      if (e instanceof ApiError && e.status === 409) {
-        setFresh(false);
-        setError('Счёт сейчас недоступен. Обновите данные.');
-      }
-      setDownloadError(message(e, 'download'));
+      if (e instanceof ApiError && e.status === 409)
+        markStale('Счёт сейчас недоступен. Обновите данные.');
+      setDownloadError('Не удалось скачать счёт. Повторите попытку.');
     } finally {
-      if (!controller.signal.aborted) {
+      if (downloadRef.current === controller) {
         downloadRef.current = null;
-        setDownloadBusy(false);
+        if (valid()) setDownloadBusy(false);
       }
     }
   }
-  function exit() {
-    if (
-      role === 'buyer' &&
-      !window.confirm(
-        'Выйти из учебной сессии? Доступ из этого таба будет удалён, запись на сервере сохранится до истечения срока.',
-      )
-    )
-      return;
-    if (
-      writeRef.current &&
-      !window.confirm('Запрос мог сохраниться на сервере. Всё равно выйти?')
-    )
-      return;
-    onLeave();
-  }
-  const expiry = session
-    ? new Date(session.expiresAt).toLocaleString('ru-RU', {
-        dateStyle: 'short',
-        timeStyle: 'short',
-      })
-    : '';
-  const initialLoading =
-    busy && snapshot === null && (role === 'buyer' || !!session);
-  const visibleSnapshot =
-    snapshot &&
-    (session
-      ? snapshot.sessionId === session.sessionId
-      : snapshot.sessionId === null && snapshot.stage === stage)
-      ? snapshot
-      : null;
+  if (!snapshot)
+    return (
+      <>
+        <h1 className="cabinet-page-title">
+          {role === 'buyer' ? 'Кабинет покупателя' : 'Кабинет сотрудника'}
+        </h1>
+        {error ? (
+          <div role="alert" className="cabinet-error">
+            <p>{error}</p>
+            <button
+              type="button"
+              className="cabinet-control"
+              disabled={busy}
+              onClick={() => void refresh(true)}
+            >
+              Повторить
+            </button>
+          </div>
+        ) : (
+          <p role="status" aria-busy="true">
+            Загружаем заявку…
+          </p>
+        )}
+      </>
+    );
   return (
     <>
       <div className="cabinet-heading">
-        <h1 ref={headingRef} tabIndex={-1}>
-          {role === 'employee'
-            ? 'Кабинет сотрудника'
-            : visibleSnapshot
-              ? 'Заявка № ' + visibleSnapshot.orderNumber
-              : 'Кабинет покупателя'}
-        </h1>
-        {visibleSnapshot && (
-          <p>
-            {role === 'employee'
-              ? 'Демонстрационное управление заявкой № ' +
-                visibleSnapshot.orderNumber
-              : visibleSnapshot.payer.name}
-          </p>
-        )}
+        <h1>Заявка № {snapshot.orderNumber}</h1>
+        <p>{snapshot.payer.name}</p>
       </div>
-      <div className="cabinet-demo cabinet-mode">
-        <div className="cabinet-demo-copy">
-          <strong>
-            {session
-              ? role === 'employee'
-                ? 'Учебная сессия · изменения сохраняются'
-                : 'Учебная сессия · сохранённое состояние'
-              : role === 'buyer'
-                ? 'Просмотр этапов · без сохранения'
-                : 'Создайте учебную сессию'}
-          </strong>
-          <p id="demo-description">
-            {session
-              ? 'Сессия действует до ' + expiry + ' (местное время).'
-              : role === 'buyer'
-                ? 'Просмотр не меняет сохранённые данные.'
-                : 'Изменения будут видны покупателю в этом табе.'}
-          </p>
-        </div>
-        {role === 'buyer' &&
-          (session ? (
-            <div className="cabinet-controls">
-              <button
-                type="button"
-                className="cabinet-control"
-                disabled={busy}
-                onClick={refresh}
-              >
-                Обновить данные
-              </button>
-              <button type="button" className="cabinet-control" onClick={exit}>
-                Выйти из сессии
-              </button>
-            </div>
-          ) : (
-            <div className="cabinet-select-wrap">
-              <label htmlFor="demo-stage">Выберите этап</label>
-              <select
-                id="demo-stage"
-                value={stage}
-                aria-describedby="demo-description"
-                onChange={(e) => {
-                  const next = stageIds.find((id) => id === e.target.value);
-                  if (next) choose(next);
-                }}
-              >
-                {stageIds.map((id) => (
-                  <option key={id} value={id}>
-                    {stageLabels[id]}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ))}
-      </div>
-      <div
-        role="status"
-        className={busy || notice ? 'cabinet-live' : 'sr-only'}
-        aria-atomic="true"
-      >
-        {busy
-          ? notice || (session ? 'Обновляем данные…' : 'Загружаем заявку…')
-          : notice ||
-            (fresh && visibleSnapshot
-              ? stageLabels[visibleSnapshot.stage] +
-                '. Подобрано ' +
-                visibleSnapshot.view.matched +
-                ' из ' +
-                visibleSnapshot.view.count +
-                '.'
-              : '')}
-      </div>
+      <p className="sr-only" role="status" aria-atomic="true">
+        {notice}
+      </p>
       {role === 'employee' ? (
         <>
-          {initialLoading ? (
-            <p aria-busy="true">Восстанавливаем учебную сессию…</p>
-          ) : session && !visibleSnapshot ? (
-            <div role="alert" className="cabinet-error">
-              {error || 'Состояние сессии пока не получено.'}
-              <div className="cabinet-controls">
-                <button
-                  className="cabinet-control"
-                  onClick={refresh}
-                  disabled={busy}
-                >
-                  Повторить
-                </button>
-                <button
-                  className="cabinet-control"
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        'Выйти из учебной сессии? Запись сохранится на сервере до истечения срока.',
-                      )
-                    )
-                      exit();
-                  }}
-                >
-                  Выйти из сессии
-                </button>
-              </div>
-            </div>
-          ) : (
-            <EmployeePanel
-              snapshot={visibleSnapshot}
-              busy={busy}
-              error={
-                error ||
-                (readOnly ? 'В этой сессии доступен только просмотр.' : null)
-              }
-              onCreate={create}
-              onAdvance={next}
-              onRefresh={refresh}
-              onExit={exit}
-            />
-          )}
-          {visibleSnapshot && !fresh && !busy && (
-            <p className="cabinet-stale">
-              Последнее полученное состояние. Обновите данные перед следующим
-              действием.
+          {resetError && (
+            <p className="cabinet-error" role="alert">
+              {resetError}
             </p>
           )}
+          <EmployeePanel
+            snapshot={snapshot}
+            busy={busy || resetting}
+            error={error || (denied ? 'Доступен только просмотр.' : null)}
+            onAdvance={() => void next()}
+            onRefresh={() => {
+              onDismissResetError();
+              void refresh(true);
+            }}
+            onReset={onReset}
+          />
         </>
       ) : (
         <>
           {error && (
             <div className="cabinet-error" role="alert">
-              {error}{' '}
+              <p>{error} Показаны последние полученные данные.</p>
               <button
-                className="cabinet-control"
                 type="button"
+                className="cabinet-control"
                 disabled={busy}
-                onClick={refresh}
+                onClick={() => void refresh(true)}
               >
                 Повторить
               </button>
             </div>
           )}
-          {visibleSnapshot && (
-            <div className="cabinet-content" aria-busy={busy}>
-              {!fresh && (
-                <p className="cabinet-stale">
-                  Последнее полученное состояние — данные могут быть
-                  устаревшими.
-                </p>
-              )}
-              <div className="cabinet-overview">
-                <StatusOverview snapshot={visibleSnapshot} />
-                <InvoiceSummary
-                  snapshot={visibleSnapshot}
-                  disabled={!fresh || busy}
-                  busy={downloadBusy}
-                  error={downloadError}
-                  onDownload={download}
-                />
-              </div>
-              <StageTimeline
-                snapshot={visibleSnapshot}
-                open={timelineOpen}
-                onToggle={() => setTimelineOpen((v) => !v)}
+          <div className="cabinet-content">
+            <div className="cabinet-overview">
+              <StatusOverview snapshot={snapshot} />
+              <InvoiceSummary
+                snapshot={snapshot}
+                disabled={!fresh || busy}
+                busy={downloadBusy}
+                error={downloadError}
+                onDownload={() => void download()}
               />
-              {visibleSnapshot.view.paymentStatus === 'paid' && (
-                <p className="cabinet-stale">
-                  Сроки по предложению; фактическая дата отгрузки не
-                  моделируется.
-                </p>
-              )}
-              <Positions items={visibleSnapshot.view.items} />
-              <PayerDetails payer={visibleSnapshot.payer} />
             </div>
-          )}
+            <StageTimeline
+              snapshot={snapshot}
+              open={timelineOpen}
+              onToggle={() => setTimelineOpen((v) => !v)}
+            />
+            {snapshot.view.paymentStatus === 'paid' && (
+              <p className="cabinet-stale">
+                Указаны сроки по первоначальному предложению.
+              </p>
+            )}
+            <Positions items={snapshot.view.items} />
+            <PayerDetails payer={snapshot.payer} />
+          </div>
         </>
       )}
     </>

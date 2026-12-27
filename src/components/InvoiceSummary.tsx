@@ -1,6 +1,7 @@
 import { Download, FileText } from 'lucide-react';
 import { moneyText } from '../order-format';
 import type { Snapshot } from '../api';
+import { paymentText } from '../presentation';
 const rules = new Intl.PluralRules('ru-RU');
 function pendingMessage(snapshot: Snapshot) {
   const v = snapshot.view,
@@ -15,10 +16,10 @@ function pendingMessage(snapshot: Snapshot) {
   if (v.paymentStatus === 'paid') {
     const scope =
       v.fulfillmentStatus === 'shipped'
-        ? 'учебную оплату и отгрузку'
+        ? 'оплату и отгрузку'
         : v.fulfillmentStatus === 'preparing'
-          ? 'учебную оплату и подготовку к отгрузке'
-          : 'оплаченный учебный счёт';
+          ? 'оплату и подготовку к отгрузке'
+          : 'оплаченный счёт';
     return (
       subject +
       (singular
@@ -55,7 +56,7 @@ export default function InvoiceSummary({
     >
       <h2 id="invoice-heading" className="cabinet-eyebrow">
         {view.paymentStatus === 'paid'
-          ? 'Сумма учебного счёта'
+          ? 'Сумма счёта'
           : 'Предварительная сумма'}
       </h2>
       <p
@@ -90,11 +91,11 @@ export default function InvoiceSummary({
       <dl className="cabinet-payment">
         <div>
           <dt>Оплата</dt>
-          <dd>{view.paymentLabel}</dd>
+          <dd>{paymentText(view)}</dd>
         </div>
         {view.paidKopecks !== null && (
           <div>
-            <dt>Оплачено (демо)</dt>
+            <dt>Оплачено</dt>
             <dd>{moneyText(view.paidKopecks)}</dd>
           </div>
         )}
@@ -102,9 +103,9 @@ export default function InvoiceSummary({
           <dt>Отгрузка</dt>
           <dd>
             {view.fulfillmentStatus === 'shipped'
-              ? 'Отгружены ' + view.matched + ' позиций (демо)'
+              ? 'Отгружены ' + view.matched + ' позиций'
               : view.fulfillmentStatus === 'preparing'
-                ? 'Подготовка (демо)'
+                ? 'Подготовка'
                 : 'Не начата'}
           </dd>
         </div>
@@ -115,7 +116,7 @@ export default function InvoiceSummary({
             <div className="cabinet-document-title">
               <FileText size={20} aria-hidden="true" />
               <div>
-                <p>Учебный счёт {invoice.number} · PDF</p>
+                <p>Счёт {invoice.number} · PDF</p>
                 <span>
                   За {view.matched} из {view.count} позиций
                 </span>

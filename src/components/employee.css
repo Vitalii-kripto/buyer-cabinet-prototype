@@ -5,8 +5,7 @@
   color: var(--color-text);
   overflow-wrap: anywhere;
 }
-.employee-panel h2,
-.employee-dialog h2 {
+.employee-panel h2 {
   font-size: var(--font-size-xl);
   line-height: var(--line-tight);
   font-weight: var(--weight-semibold);
@@ -18,8 +17,7 @@
   line-height: var(--line-tight);
   margin: 0;
 }
-.employee-panel p,
-.employee-dialog p {
+.employee-panel p {
   margin: 0;
 }
 .employee-card {
@@ -32,10 +30,6 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card);
-}
-.employee-create {
-  max-width: 640px;
-  width: 100%;
 }
 .employee-overview {
   display: grid;
@@ -119,8 +113,7 @@
   background: var(--color-disabled-bg);
   cursor: not-allowed;
 }
-.employee-panel :focus-visible,
-.employee-dialog :focus-visible {
+.employee-panel :focus-visible {
   outline: var(--focus-ring);
   outline-offset: var(--focus-offset);
 }
@@ -128,50 +121,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3);
-}
-.employee-session-actions {
-  justify-content: flex-start;
-}
-.employee-choices {
-  display: grid;
-  gap: var(--space-2);
-  padding: 0;
-  border: 0;
-  min-width: 0;
-  margin: 0;
-}
-.employee-choices legend {
-  font-weight: var(--weight-semibold);
-  margin-bottom: var(--space-2);
-}
-.employee-choice {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-height: var(--target-min);
-  padding: var(--space-3);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-}
-.employee-choice:has(input:checked) {
-  background: var(--color-info-bg);
-  border-color: var(--color-primary);
-}
-.employee-choice input {
-  appearance: auto;
-  accent-color: var(--color-primary);
-  width: 20px;
-  height: 20px;
-  flex: none;
-}
-.employee-choice small {
-  display: block;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-}
-.employee-choice:has(input:disabled) {
-  cursor: not-allowed;
 }
 .employee-amount {
   font-size: var(--font-size-2xl);
@@ -306,28 +255,6 @@
   font-size: var(--font-size-sm);
   font-variant-numeric: tabular-nums;
 }
-.employee-dialog {
-  position: fixed;
-  inset: 0;
-  margin: auto;
-  width: min(520px, calc(100% - 32px));
-  max-height: calc(100% - 32px);
-  overflow: auto;
-  padding: var(--space-6);
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
-  overflow-wrap: anywhere;
-}
-.employee-dialog[open] {
-  display: grid;
-  gap: var(--space-4);
-}
-.employee-dialog::backdrop {
-  background: color-mix(in srgb, var(--color-text) 40%, transparent);
-}
 @media (min-width: 1024px) {
   .employee-card {
     padding: var(--space-6);
@@ -356,9 +283,6 @@
   }
   .employee-actions .employee-button {
     width: 100%;
-  }
-  .employee-dialog {
-    padding: var(--space-4);
   }
   .employee-history li {
     flex-direction: column;

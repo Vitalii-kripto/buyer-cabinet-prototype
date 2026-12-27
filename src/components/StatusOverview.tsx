@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Check, ArrowRight } from 'lucide-react';
 import type { Snapshot } from '../api';
+import { statusCopy } from '../presentation';
 
 export default function StatusOverview({ snapshot }: { snapshot: Snapshot }) {
   const index = snapshot.stages.findIndex((s) => s.id === snapshot.stage),
     current = snapshot.stages[index];
+  const copy = statusCopy(snapshot);
   return (
     <section
       className="cabinet-panel cabinet-status"
@@ -14,17 +16,28 @@ export default function StatusOverview({ snapshot }: { snapshot: Snapshot }) {
         Этап {index + 1} из {snapshot.stages.length}
       </p>
       <h2 id="processing-heading">{current.label}</h2>
-      <p className="cabinet-description">{current.description}</p>
+      <p className="cabinet-description">{copy.description}</p>
+      {snapshot.history.at(-1) && (
+        <p className="cabinet-last-change">
+          Последнее изменение:{' '}
+          <time dateTime={snapshot.history.at(-1)!.at}>
+            {new Date(snapshot.history.at(-1)!.at).toLocaleString('ru-RU', {
+              dateStyle: 'short',
+              timeStyle: 'short',
+            })}
+          </time>
+        </p>
+      )}
       <dl className="cabinet-next">
         <div>
           <dt>
             <ArrowRight size={16} aria-hidden="true" /> Далее
           </dt>
-          <dd>{current.next}</dd>
+          <dd>{copy.next}</dd>
         </div>
         <div>
           <dt>От вас</dt>
-          <dd>{current.action}</dd>
+          <dd>{copy.action}</dd>
         </div>
       </dl>
     </section>
@@ -102,11 +115,6 @@ export function StageTimeline({
             );
           })}
         </ol>
-        <p className="cabinet-eyebrow">
-          {snapshot.sessionId
-            ? 'Этапы до начала сессии показаны как предшествующие.'
-            : 'Предыдущие этапы показаны в демонстрации, без записей истории.'}
-        </p>
       </div>
     </section>
   );

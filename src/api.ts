@@ -153,6 +153,7 @@ export async function downloadInvoice(
   snapshot: Snapshot,
   token?: string,
   signal?: AbortSignal,
+  isCurrent?: () => boolean,
 ): Promise<void> {
   if (!snapshot.view.invoiceAvailable)
     throw new ApiError(409, 'INVOICE_UNAVAILABLE');
@@ -184,7 +185,8 @@ export async function downloadInvoice(
     { headers: snapshot.sessionId && token ? auth(token) : {} },
     signal,
   );
-  if (signal?.aborted) throw new ApiError(0, 'ABORTED');
+  if (signal?.aborted || (isCurrent && !isCurrent()))
+    throw new ApiError(0, 'ABORTED');
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
