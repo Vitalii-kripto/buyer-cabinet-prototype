@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+*.log
+playwright-report/
+test-results/
+.ai_evidence/
+.serena/
+.local/
+AGENTS.md
+*.tsbuildinfo
+.vercel/

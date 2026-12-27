@@ -1,0 +1,9 @@
+dist
+node_modules
+playwright-report
+test-results
+.ai_evidence
+.serena
+.local
+AGENTS.md
+package-lock.json
