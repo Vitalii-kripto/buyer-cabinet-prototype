@@ -7,3 +7,6 @@ test-results
 .local
 AGENTS.md
 package-lock.json
+
+# Preserve original training fixture byte-for-byte.
+src/data/order.json

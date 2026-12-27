@@ -1,0 +1,84 @@
+/* DESIGN1 — shared semantic tokens. Import once in src/index.css.
+   Light-only B2B cabinet; components own layout and selectors. */
+:root {
+  color-scheme: light;
+  --color-bg: #f3f5f4;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f4f6f5;
+  --color-text: #172b2a;
+  --color-text-secondary: #455c59;
+  --color-text-muted: #596c69;
+  --color-border: #d8e1df;
+  --color-border-strong: #748783;
+  --color-primary: #086353;
+  --color-primary-hover: #064f43;
+  --color-primary-active: #043d34;
+  --color-on-primary: #ffffff;
+  --color-focus: #185ca5;
+  --color-success: #16634c;
+  --color-success-bg: #e7f4ee;
+  --color-warning: #795015;
+  --color-warning-bg: #fff4dc;
+  --color-info: #245681;
+  --color-info-bg: #eaf2fa;
+  --color-danger: #9b3030;
+  --color-danger-bg: #fceeed;
+  --color-disabled-text: #596c69;
+  --color-disabled-bg: #e7ecea;
+  --color-track: #dce6e2;
+
+  --font-sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-size-xs: 0.8125rem;
+  --font-size-sm: 0.875rem;
+  --font-size-base: 1rem;
+  --font-size-lg: 1.125rem;
+  --font-size-xl: 1.375rem;
+  --font-size-2xl: 1.75rem;
+  --font-size-display: 2rem;
+  --line-tight: 1.2;
+  --line-normal: 1.5;
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --shadow-card: 0 1px 2px rgb(23 43 42 / 5%);
+  --focus-ring: 2px solid var(--color-focus);
+  --focus-offset: 3px;
+  --target-min: 44px;
+  --content-max: 1280px;
+  --gutter: 32px;
+  --duration-fast: 120ms;
+}
+
+@media (max-width: 1023px) {
+  :root {
+    --gutter: 24px;
+  }
+}
+
+@media (max-width: 599px) {
+  :root {
+    --gutter: 16px;
+    --font-size-display: 1.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+  }
+}
