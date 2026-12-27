@@ -1,0 +1,6 @@
+# Preserve original training files byte-for-byte across operating systems.
+backend/fixtures/order.json -text
+backend/fixtures/positions.csv -text
+backend/fixtures/invoice-demo.pdf -text
+src/data/order.json -text
+public/materials/invoice-demo.pdf -text
