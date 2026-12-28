@@ -1,22 +1,27 @@
 import { z } from 'zod';
-import { snapshotSchema, demoSessionSchema, originalPdfSha } from './types';
+import { snapshotSchema, demoSessionSchema } from './types';
 import type {
   Snapshot,
   DemoSession,
-  AddItemInput,
-  PatchItemInput,
+  SelectionInput,
+  WarehouseId,
+  BatchAction,
+  Document,
 } from './types';
 export type {
-  Stage,
-  Item,
-  StageDetails,
   Snapshot,
-  DemoSession,
+  Item,
+  Product,
+  Warehouse,
+  StockView,
+  Document,
+  Movement,
   HistoryEntry,
-  AddItemInput,
-  OfferInput,
-  PatchItemInput,
-  InvoiceDocument,
+  Stage,
+  WarehouseId,
+  BatchAction,
+  SelectionInput,
+  DemoSession,
 } from './types';
 
 export class ApiError extends Error {
@@ -28,7 +33,7 @@ export class ApiError extends Error {
     this.name = 'ApiError';
   }
 }
-const prefix = '/api/v2';
+const prefix = '/api/v3';
 async function request<T>(
   path: string,
   consume: (r: Response) => Promise<T>,
@@ -150,116 +155,152 @@ async function mutate(
   );
   return s;
 }
-export function advance(
+export function startSelection(
   id: string,
   token: string,
   expectedRevision: number,
-  confirmed = false,
   signal?: AbortSignal,
 ) {
   return mutate(
     id,
     expectedRevision,
-    '/advance',
-    post({ expectedRevision, confirmed }, token),
+    '/start',
+    post({ expectedRevision }, token),
     signal,
   );
 }
-export function addItem(
+export function selectProduct(
   id: string,
   token: string,
-  input: AddItemInput,
+  productId: number,
+  input: SelectionInput,
   expectedRevision: number,
   signal?: AbortSignal,
 ) {
   return mutate(
     id,
     expectedRevision,
-    '/items',
-    post({ ...input, expectedRevision }, token),
-    signal,
-  );
-}
-export function editItem(
-  id: string,
-  token: string,
-  itemId: number,
-  input: PatchItemInput,
-  expectedRevision: number,
-  signal?: AbortSignal,
-) {
-  return mutate(
-    id,
-    expectedRevision,
-    '/items/' + encodeURIComponent(itemId),
-    { ...post({ ...input, expectedRevision }, token), method: 'PATCH' },
+    '/items/' + encodeURIComponent(productId) + '/selection',
+    { ...post({ ...input, expectedRevision }, token), method: 'PUT' },
     signal,
     true,
   );
 }
-export function removeItem(
+export function issueInvoice(
   id: string,
   token: string,
-  itemId: number,
+  warehouseId: WarehouseId,
   expectedRevision: number,
   signal?: AbortSignal,
 ) {
   return mutate(
     id,
     expectedRevision,
-    '/items/' +
-      encodeURIComponent(itemId) +
-      '?expectedRevision=' +
-      encodeURIComponent(expectedRevision),
-    { method: 'DELETE', headers: auth(token) },
+    '/invoices',
+    post({ expectedRevision, warehouseId }, token),
     signal,
   );
 }
-export function cancelInvoice(
+export function batchAction(
   id: string,
   token: string,
+  documentId: string,
+  action: BatchAction,
   expectedRevision: number,
+  confirmed: boolean,
   signal?: AbortSignal,
 ) {
   return mutate(
     id,
     expectedRevision,
-    '/invoice/cancel',
-    post({ expectedRevision, confirmed: true }, token),
+    '/invoices/' + encodeURIComponent(documentId) + '/action',
+    post({ expectedRevision, action, confirmed }, token),
     signal,
   );
+}
+export async function resetSession(
+  id: string,
+  token: string,
+  expectedRevision: number,
+) {
+  const s = await request(
+    sessionPath(id) + '/reset',
+    json(demoSessionSchema),
+    post({ expectedRevision, confirmed: true }, token),
+  );
+  verify(
+    s.sessionId !== id &&
+      s.snapshot.stage === 'received' &&
+      s.snapshot.view.reservedQuantity === 0,
+  );
+  return s;
 }
 export async function downloadInvoice(
   snapshot: Snapshot,
-  token?: string,
+  invoice: Document,
+  token: string,
   signal?: AbortSignal,
   isCurrent?: () => boolean,
 ): Promise<void> {
-  if (!snapshot.view.invoiceAvailable)
+  if (
+    snapshot.endedAt ||
+    invoice.stage === 'cancelled' ||
+    !snapshot.documents.some(
+      (d) =>
+        d.documentId === invoice.documentId &&
+        d.sha256 === invoice.sha256 &&
+        d.stage !== 'cancelled',
+    )
+  )
     throw new ApiError(409, 'INVOICE_UNAVAILABLE');
   if (!token) throw new ApiError(401, 'MISSING_CAPABILITY');
-  const path = sessionPath(snapshot.sessionId) + '/invoice';
-  const invoice = snapshot.invoice;
-  if (!invoice.sha256 || !/^invoice-[A-Za-z0-9-]+\.pdf$/.test(invoice.filename))
+  if (!/^invoice-[A-Za-z0-9-]+\.pdf$/.test(invoice.filename))
     throw new ApiError(502, 'INVALID_PDF');
+  const path =
+    sessionPath(snapshot.sessionId) +
+    '/invoices/' +
+    encodeURIComponent(invoice.documentId) +
+    '?transport=json';
   const blob = await request(
     path,
     async (r) => {
       if (
-        !/^application\/pdf(?:;|$)/i.test(r.headers.get('content-type') ?? '')
+        !/^application\/json(?:;|$)/i.test(r.headers.get('content-type') ?? '')
       )
         throw new ApiError(502, 'INVALID_PDF');
-      const bytes = await r.arrayBuffer();
+      let bytes: ArrayBuffer;
+      try {
+        const payload = z
+          .object({
+            documentId: z.string(),
+            filename: z.string(),
+            sha256: z.string(),
+            contentBase64: z
+              .string()
+              .min(1)
+              .max(8 * 1024 * 1024),
+          })
+          .strict()
+          .parse(await r.json());
+        if (
+          payload.documentId !== invoice.documentId ||
+          payload.filename !== invoice.filename ||
+          payload.sha256 !== invoice.sha256
+        )
+          throw new Error('Invoice identity mismatch');
+        bytes = Uint8Array.from(atob(payload.contentBase64), (c) =>
+          c.charCodeAt(0),
+        ).buffer;
+      } catch {
+        throw new ApiError(502, 'INVALID_PDF');
+      }
       const hash = Array.from(
         new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
         (b) => b.toString(16).padStart(2, '0'),
       ).join('');
-      const header = new TextDecoder().decode(bytes.slice(0, 5));
       if (
-        header !== '%PDF-' ||
-        hash !== invoice.sha256 ||
-        (invoice.status === 'preliminary' &&
-          (bytes.byteLength !== 79481 || hash !== originalPdfSha))
+        new TextDecoder().decode(bytes.slice(0, 5)) !== '%PDF-' ||
+        hash !== invoice.sha256
       )
         throw new ApiError(502, 'INVALID_PDF');
       return new Blob([bytes], { type: 'application/pdf' });
@@ -268,24 +309,27 @@ export async function downloadInvoice(
     signal,
   );
   const latest = await getSession(snapshot.sessionId, token, signal);
+  const d = latest.documents.find((d) => d.documentId === invoice.documentId);
   if (
+    latest.endedAt ||
     latest.revision !== snapshot.revision ||
-    latest.invoice.documentId !== invoice.documentId ||
-    latest.invoice.sha256 !== invoice.sha256 ||
-    !latest.view.invoiceAvailable
+    !d ||
+    d.stage === 'cancelled' ||
+    d.sha256 !== invoice.sha256 ||
+    d.filename !== invoice.filename
   )
     throw new ApiError(409, 'STALE_INVOICE');
   if (signal?.aborted || (isCurrent && !isCurrent()))
     throw new ApiError(0, 'ABORTED');
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = snapshot.invoice.filename;
+  const url = URL.createObjectURL(blob),
+    a = document.createElement('a');
+  a.href = url;
+  a.download = invoice.filename;
   try {
-    document.body.append(anchor);
-    anchor.click();
+    document.body.append(a);
+    a.click();
   } finally {
-    anchor.remove();
+    a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 }

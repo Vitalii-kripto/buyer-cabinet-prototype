@@ -40,7 +40,7 @@ def money(k):
     return f"{r:,}".replace(",", " ") + f",{c:02d}"
 
 
-def generate_invoice(*, number, issued_at, payer, lines, total, pending):
+def generate_invoice(*, number, issued_at, payer, lines, total, pending, warehouse=None):
     # ReportLab registers fonts globally. Serializing the bounded generation avoids
     # shared font-state races; there is no network or filesystem write in this path.
     with LOCK:
@@ -54,7 +54,7 @@ def generate_invoice(*, number, issued_at, payer, lines, total, pending):
         small = ParagraphStyle("cell", parent=normal, fontSize=8, leading=11, spaceAfter=0)
         right = ParagraphStyle("amount", parent=small, alignment=TA_RIGHT)
         head = ParagraphStyle("header", parent=small, textColor=colors.white)
-        title = ParagraphStyle("title", parent=normal, fontSize=18, leading=24, spaceAfter=9)
+        title = ParagraphStyle("title", parent=normal, fontSize=18 if warehouse is None else 14, leading=24 if warehouse is None else 19, spaceAfter=9)
         total_style = ParagraphStyle("total", parent=normal, fontSize=14, leading=19, alignment=TA_RIGHT, spaceBefore=8)
 
         def para(value, style=normal):
@@ -71,8 +71,10 @@ def generate_invoice(*, number, issued_at, payer, lines, total, pending):
             para("Адрес: " + payer["address"]),
             para("Email: " + payer["email"]),
             Spacer(1, 8),
-            para(f"Включено позиций: {len(lines)}. Не включено (ожидают подбора): {pending}."),
+            para(f"Включено позиций: {len(lines)}. Не включено (ожидают подбора): {pending}.") if warehouse is None else para(f"Включено позиций в этот счёт: {len(lines)}. Остальные количества и другие склады не включены."),
         ]
+        if warehouse is not None:
+            story.extend([para("Склад: " + warehouse["name"]), para(f"Срок: {warehouse['leadBusinessDays']} раб. дн. после отметки об оплате.")])
         rows = [[para(s, head) for s in ("ID", "Заявка", "Предложение / артикул", "Кол-во / ед.", "Цена, ₽", "Сумма, ₽", "Срок")]]
         for i in lines:
             rows.append([
@@ -92,7 +94,7 @@ def generate_invoice(*, number, issued_at, payer, lines, total, pending):
             ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.HexColor("#284765")),
             ("LINEBELOW", (0, 1), (-1, -1), 0.3, colors.HexColor("#dbe3eb")),
             ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-            ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 6 if warehouse is None else 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 6 if warehouse is None else 4),
         ]))
         story += [table, KeepTogether([
             para("Итого: " + money(total) + " ₽", total_style),

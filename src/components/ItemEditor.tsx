@@ -1,327 +1,349 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type {
-  AddItemInput,
-  Item,
-  OfferInput,
-  PatchItemInput,
-  Snapshot,
-} from '../api';
+import type { Item, Product, Snapshot, SelectionInput } from '../api';
 import { moneyText } from '../order-format';
-import { parsePrice } from './employee-price';
+import {
+  capacity,
+  chooseWarehouse,
+  initialSelection,
+  outstanding,
+  parseQuantity,
+  validateSelection,
+} from './employee-selection';
+import type { WarehouseChoice } from './employee-selection';
 
 export type EditDraft = {
   sessionId: string;
   revision: number;
-  item: Item | null;
-  stage: 'received' | 'matching';
-  kind: 'add' | 'edit' | 'remove';
+  item: Item;
+  product: Product;
+  received: boolean;
 };
-
 type Props = {
   draft: EditDraft;
   snapshot: Snapshot;
   busy: boolean;
   error: string | null;
-  onAdd: (input: AddItemInput, revision: number) => Promise<boolean>;
-  onEdit: (
-    id: number,
-    input: PatchItemInput,
+  onSelect: (
+    productId: number,
+    input: SelectionInput,
     revision: number,
   ) => Promise<boolean>;
-  onRemove: (id: number, revision: number) => Promise<boolean>;
   onRefresh: () => void;
-  onClose: (saved: boolean) => void;
+  onClose: () => void;
 };
-
-function priceInput(kopecks: number | null): string {
-  if (kopecks === null) return '';
-  return (
-    String(Math.floor(kopecks / 100)) +
-    ',' +
-    String(kopecks % 100).padStart(2, '0')
-  );
-}
 
 export default function ItemEditor({
   draft,
   snapshot,
   busy,
   error,
-  onAdd,
-  onEdit,
-  onRemove,
+  onSelect,
   onRefresh,
   onClose,
 }: Props) {
-  const original = draft.item;
-  const [clientName, setClientName] = useState(original?.clientName ?? '');
-  const [quantity, setQuantity] = useState(String(original?.quantity ?? 1));
-  const [unit, setUnit] = useState(original?.unit ?? 'шт.');
-  const [hasOffer, setHasOffer] = useState(original?.status === 'matched');
-  const [supplierName, setSupplierName] = useState(
-    original?.supplierName ?? '',
-  );
-  const [supplierSku, setSupplierSku] = useState(original?.supplierSku ?? '');
-  const [price, setPrice] = useState(
-    priceInput(original?.unitPriceKopecks ?? null),
-  );
-  const [shippingEta, setShippingEta] = useState(original?.shippingEta ?? '');
+  const { item, product, received } = draft;
+  const [fields, setFields] = useState(() => initialSelection(item));
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const inFlight = useRef(false);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const initialFocus = useRef<HTMLInputElement>(null);
-  const cancelFocus = useRef<HTMLButtonElement>(null);
-  const remove = draft.kind === 'remove';
-  const add = draft.kind === 'add';
-  const canOffer = draft.stage === 'matching' && !add;
+  const inFlight = useRef(false),
+    dialog = useRef<HTMLDialogElement>(null),
+    first = useRef<HTMLInputElement>(null);
   const locked = busy || submitting;
   const stale =
     snapshot.sessionId !== draft.sessionId ||
     snapshot.revision !== draft.revision ||
-    snapshot.stage !== draft.stage;
-  const kopecks = parsePrice(price);
-  const qty = /^\d+$/.test(quantity.trim()) ? Number(quantity) : NaN;
-  const validQty = Number.isSafeInteger(qty) && qty >= 1 && qty <= 1_000_000;
-  const line =
-    validQty && kopecks !== null && Number.isSafeInteger(qty * kopecks)
-      ? qty * kopecks
-      : null;
+    snapshot.endedAt !== null;
+  const originalDraft = item.allocations.reduce((sum, a) => sum + a.draft, 0);
+  const remaining = outstanding(item, fields.target);
+  const releasing =
+    originalDraft > 0 &&
+    parseQuantity(fields.main) === 0 &&
+    parseQuantity(fields.remote) === 0;
+  const result = validateSelection(
+    item,
+    releasing ? { ...fields, target: String(item.targetQuantity) } : fields,
+  );
+  const quantity =
+    result.input?.allocations.reduce((sum, a) => sum + a.quantity, 0) ?? null;
+  const amount = quantity === null ? null : quantity * product.unitPriceKopecks;
+  const targetChanged = parseQuantity(fields.target) !== item.targetQuantity;
+  const zero = quantity === 0;
+  const cta = zero
+    ? originalDraft > 0
+      ? 'Подтвердить снятие резерва'
+      : 'Сохранить количество'
+    : 'Зарезервировать';
+  const showSubmit = !zero || originalDraft > 0 || targetChanged;
   useEffect(() => {
     const node = dialog.current;
     if (!node) return;
     node.showModal();
-    if (remove) cancelFocus.current?.focus();
-    else initialFocus.current?.focus();
+    first.current?.focus();
     return () => {
       if (node.open) node.close();
     };
-  }, [remove]);
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (locked || stale || error || inFlight.current) return;
+  }, []);
+  function change(key: 'target' | 'main' | 'remote', value: string) {
+    setFields((prev) => ({ ...prev, [key]: value }));
     setLocalError(null);
-    const name = clientName.trim(),
-      units = unit.trim();
-    const fail = (message: string) => setLocalError(message);
-    const input: PatchItemInput = {};
-    if (!remove) {
-      if (
-        !name ||
-        name.length > 240 ||
-        !units ||
-        units.length > 40 ||
-        !validQty
-      )
-        return fail(
-          'Укажите наименование, единицу измерения и целое количество от 1 до 1 000 000.',
-        );
-      if (add && snapshot.view.count >= 100)
-        return fail('В заявке может быть не более 100 позиций.');
-      if (!add && original) {
-        if (name !== original.clientName) input.clientName = name;
-        if (qty !== original.quantity) input.quantity = qty;
-        if (units !== original.unit) input.unit = units;
-        if (canOffer) {
-          if (hasOffer) {
-            const supplier = supplierName.trim(),
-              sku = supplierSku.trim(),
-              eta = shippingEta.trim() || null;
-            if (
-              !supplier ||
-              supplier.length > 240 ||
-              !sku ||
-              sku.length > 120 ||
-              shippingEta.trim().length > 240 ||
-              kopecks === null
-            )
-              return fail(
-                'Заполните товар поставщика, артикул и цену от 0 до 1 000 000 000 ₽ (до двух знаков после запятой).',
-              );
-            if (line === null)
-              return fail('Сумма позиции превышает допустимый предел.');
-            const sum =
-              BigInt(snapshot.view.totalKopecks ?? 0) -
-              BigInt(original.lineTotalKopecks ?? 0) +
-              BigInt(line);
-            if (sum > BigInt(Number.MAX_SAFE_INTEGER))
-              return fail('Итог заявки превышает допустимый предел.');
-            const offer: OfferInput = {
-              supplierName: supplier,
-              supplierSku: sku,
-              unitPriceKopecks: kopecks,
-              shippingEta: eta,
-            };
-            if (
-              supplier !== original.supplierName ||
-              sku !== original.supplierSku ||
-              kopecks !== original.unitPriceKopecks ||
-              eta !== original.shippingEta
-            )
-              input.offer = offer;
-          } else if (original.status === 'matched') input.offer = null;
-        }
-      }
+  }
+  function choose(choice: WarehouseChoice) {
+    setFields((prev) => chooseWarehouse(item, prev, choice));
+    setLocalError(null);
+  }
+  async function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (locked || stale || error || inFlight.current || !showSubmit) return;
+    if (!result.input) {
+      setLocalError(result.error);
+      return;
+    }
+    if (amount === null || !Number.isSafeInteger(amount)) {
+      setLocalError('Стоимость резерва превышает допустимый предел.');
+      return;
     }
     inFlight.current = true;
     setSubmitting(true);
+    setLocalError(null);
     let ok = false;
     try {
-      if (remove && original) ok = await onRemove(original.id, draft.revision);
-      else if (add)
-        ok = await onAdd(
-          { clientName: name, quantity: qty, unit: units },
-          draft.revision,
-        );
-      else if (original) ok = await onEdit(original.id, input, draft.revision);
+      ok = await onSelect(product.id, result.input, draft.revision);
     } catch {
-      // Parent normally returns false with a safe error. Do not replay a failed operation.
       ok = false;
     } finally {
       inFlight.current = false;
       setSubmitting(false);
     }
-    if (ok) onClose(true);
+    if (ok) onClose();
     else
-      fail(
-        'Изменения не подтверждены. Введённые данные сохранены в форме. Проверьте состояние заявки перед повторной попыткой.',
+      setLocalError(
+        'Изменение не подтверждено. Введённые данные сохранены. Проверьте актуальное состояние заявки.',
       );
   }
-
+  const splitAvailable =
+    capacity(item, 'main') > 0 &&
+    capacity(item, 'remote') > 0 &&
+    remaining >= 2;
   return (
     <dialog
       ref={dialog}
-      className="employee-editor"
+      className="employee-editor employee-reservation"
       aria-labelledby="employee-editor-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!locked) onClose(false);
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!locked) onClose();
       }}
     >
       <form
-        onSubmit={(event) => void save(event)}
         className="employee-editor-form"
+        onSubmit={(e) => void save(e)}
         noValidate
       >
-        <h2 id="employee-editor-title">
-          {remove
-            ? 'Удалить позицию?'
-            : add
-              ? 'Добавить товар'
-              : `Редактировать позицию № ${original?.id}`}
-        </h2>
-        {remove ? (
-          <p>{original?.clientName}. Позиция будет удалена из заявки.</p>
-        ) : (
-          <>
-            <fieldset disabled={locked} className="employee-editor-fields">
-              <label className="employee-field employee-field-wide">
-                Наименование товара
+        <header className="employee-reserve-heading">
+          <p className="employee-muted">Позиция № {product.id}</p>
+          <h2 id="employee-editor-title">Резервирование товара</h2>
+          <p className="employee-reserve-choice-summary">
+            {fields.choice === 'none'
+              ? 'Склад не выбран'
+              : `Выбран: ${fields.choice === 'split' ? 'Два склада' : (snapshot.warehouses.find((w) => w.id === fields.choice)?.name ?? '—')}`}
+          </p>
+        </header>
+        <div className="employee-product-readonly">
+          <strong>{product.clientName}</strong>
+          <p>{product.supplierName}</p>
+          <div className="employee-reserve-product-meta">
+            <span>Артикул: {product.supplierSku}</span>
+            <strong>
+              {moneyText(product.unitPriceKopecks)} / {product.unit}
+            </strong>
+          </div>
+          {product.syntheticOffer && (
+            <p className="employee-muted">
+              Цена и предложение из складского каталога, не из исходной заявки.
+            </p>
+          )}
+        </div>
+        <p className="employee-muted">
+          Запрошено: {item.requestedQuantity} {item.unit} · В счетах:{' '}
+          {item.invoicedQuantity} · Отгружено: {item.shippedQuantity}. Уже
+          выставленные количества не изменяются.
+        </p>
+        <label className="employee-field">
+          Количество в заявке
+          <input
+            ref={first}
+            disabled={locked}
+            inputMode="numeric"
+            value={fields.target}
+            onChange={(e) => change('target', e.target.value)}
+          />
+        </label>
+        <fieldset disabled={locked} className="employee-warehouse-options">
+          <legend>Выберите склад</legend>
+          <div className="employee-warehouse-choice-grid">
+            {snapshot.warehouses.map((w) => {
+              const stock = item.allocations.find(
+                (a) => a.warehouseId === w.id,
+              );
+              const max = capacity(item, w.id);
+              const unavailable = max === 0;
+              return (
+                <label
+                  key={w.id}
+                  className={
+                    'employee-warehouse-choice' +
+                    (fields.choice === w.id
+                      ? ' employee-choice-selected'
+                      : '') +
+                    (unavailable ? ' employee-choice-unavailable' : '')
+                  }
+                  data-choice={w.id}
+                >
+                  <span className="employee-choice-heading">
+                    <input
+                      type="radio"
+                      name="reservation-warehouse"
+                      value={w.id}
+                      checked={fields.choice === w.id}
+                      disabled={unavailable}
+                      onChange={() => choose(w.id)}
+                      aria-label={w.name}
+                    />
+                    <strong>{w.name}</strong>
+                  </span>
+                  <span className="employee-choice-stock">
+                    Свободно:{' '}
+                    <strong>
+                      {stock?.available ?? 0} {item.unit}
+                    </strong>
+                  </span>
+                  {(stock?.draft ?? 0) > 0 && (
+                    <span className="employee-muted">
+                      Ваш резерв: {stock?.draft} · Можно зарезервировать: {max}
+                    </span>
+                  )}
+                  <span className="employee-muted">
+                    {w.leadBusinessDays} раб. дн. после оплаты
+                  </span>
+                  {unavailable ? (
+                    <span className="employee-choice-note">
+                      Нет свободного остатка
+                    </span>
+                  ) : remaining > max ? (
+                    <span className="employee-choice-note">
+                      Доступна часть количества
+                    </span>
+                  ) : null}
+                </label>
+              );
+            })}
+          </div>
+          {(splitAvailable || fields.choice === 'split') && (
+            <label
+              className={
+                'employee-warehouse-choice employee-split-choice' +
+                (fields.choice === 'split' ? ' employee-choice-selected' : '')
+              }
+            >
+              <span className="employee-choice-heading">
                 <input
-                  ref={initialFocus}
-                  value={clientName}
-                  onChange={(e) => setClientName(e.target.value)}
-                  maxLength={240}
-                  required
+                  type="radio"
+                  name="reservation-warehouse"
+                  value="split"
+                  checked={fields.choice === 'split'}
+                  disabled={!splitAvailable}
+                  onChange={() => choose('split')}
+                  aria-label="Два склада"
                 />
-              </label>
-              <label className="employee-field">
-                Количество
+                <strong>Два склада</strong>
+              </span>
+              <span className="employee-muted">
+                Распределить количество между основным и удалённым складом
+              </span>
+            </label>
+          )}
+          {capacity(item, 'main') === 0 && capacity(item, 'remote') === 0 && (
+            <p className="employee-warning">
+              Нет свободного остатка на обоих складах. Резервирование
+              недоступно.
+            </p>
+          )}
+        </fieldset>
+        <fieldset disabled={locked} className="employee-editor-fields">
+          {fields.choice === 'split' ? (
+            (['main', 'remote'] as const).map((id) => (
+              <label className="employee-field" key={id}>
+                Резерв — {snapshot.warehouses.find((w) => w.id === id)?.name}
                 <input
                   inputMode="numeric"
-                  value={quantity}
-                  onChange={(e) => setQuantity(e.target.value)}
-                  required
+                  value={fields[id]}
+                  onChange={(e) => change(id, e.target.value)}
                 />
               </label>
-              <label className="employee-field">
-                Единица измерения
-                <input
-                  value={unit}
-                  onChange={(e) => setUnit(e.target.value)}
-                  maxLength={40}
-                  required
-                />
-              </label>
-            </fieldset>
-            {canOffer && (
-              <fieldset
-                disabled={locked}
-                className="employee-editor-fields employee-offer-fields"
-              >
-                <legend>Предложение поставщика</legend>
-                <label className="employee-check employee-field-wide">
-                  <input
-                    type="checkbox"
-                    checked={hasOffer}
-                    onChange={(e) => setHasOffer(e.target.checked)}
-                  />{' '}
-                  Предложение подобрано
-                </label>
-                {hasOffer ? (
-                  <>
-                    <label className="employee-field employee-field-wide">
-                      Товар поставщика
-                      <input
-                        value={supplierName}
-                        onChange={(e) => setSupplierName(e.target.value)}
-                        maxLength={240}
-                        required
-                      />
-                    </label>
-                    <label className="employee-field">
-                      Артикул
-                      <input
-                        value={supplierSku}
-                        onChange={(e) => setSupplierSku(e.target.value)}
-                        maxLength={120}
-                        required
-                      />
-                    </label>
-                    <label className="employee-field">
-                      Цена за единицу, ₽
-                      <input
-                        inputMode="decimal"
-                        value={price}
-                        onChange={(e) => setPrice(e.target.value)}
-                        required
-                      />
-                    </label>
-                    <label className="employee-field employee-field-wide">
-                      Срок отгрузки (необязательно)
-                      <input
-                        value={shippingEta}
-                        onChange={(e) => setShippingEta(e.target.value)}
-                        maxLength={240}
-                      />
-                    </label>
-                    {line !== null && (
-                      <p className="employee-field-wide employee-muted">
-                        Расчётная сумма позиции: {moneyText(line)}
-                      </p>
-                    )}
-                  </>
-                ) : (
-                  <p className="employee-field-wide employee-muted">
-                    Позиция останется в подборе, без цены и суммы.
-                  </p>
-                )}
-              </fieldset>
-            )}
-            {add && (
-              <p className="employee-muted">
-                Новый товар добавляется без предложения поставщика.
-              </p>
-            )}
-          </>
+            ))
+          ) : fields.choice !== 'none' ? (
+            <label className="employee-field employee-field-wide">
+              Количество для резерва
+              <input
+                inputMode="numeric"
+                value={fields[fields.choice]}
+                onChange={(e) =>
+                  change(fields.choice as 'main' | 'remote', e.target.value)
+                }
+              />
+            </label>
+          ) : (
+            <p className="employee-muted employee-field-wide">
+              Новый резерв не выбран. Выберите склад при наличии остатка.
+            </p>
+          )}
+        </fieldset>
+        <div className="employee-reserve-total">
+          <div>
+            <span className="employee-muted">Количество в новом резерве</span>
+            <strong>
+              {quantity === null ? '—' : quantity + ' ' + item.unit}
+            </strong>
+          </div>
+          <div>
+            <span className="employee-muted">Стоимость резерва</span>
+            <strong>
+              {amount !== null && Number.isSafeInteger(amount)
+                ? moneyText(amount)
+                : '—'}
+            </strong>
+          </div>
+        </div>
+        {quantity !== null && quantity > 0 && quantity < remaining && (
+          <p className="employee-warning">
+            Частичный резерв: ещё {remaining - quantity} {item.unit} останется
+            без резерва.
+          </p>
+        )}
+        {received && quantity !== null && quantity > 0 && (
+          <p className="employee-muted">
+            Первое резервирование начнёт подбор только этой позиции.
+          </p>
+        )}
+        {item.invoicedQuantity > 0 && (
+          <p className="employee-muted">
+            Резерв по выставленным счетам сохраняется.
+          </p>
+        )}
+        {zero && originalDraft > 0 && (
+          <p className="employee-warning">
+            После подтверждения будет снят только резерв до счёта.
+            {targetChanged
+              ? ' Изменение количества не будет сохранено при снятии резерва. Для его изменения откройте карточку заново.'
+              : ' Количество в заявке не изменится.'}
+          </p>
         )}
         {stale && (
           <p role="alert" className="employee-warning">
-            Заявка изменилась после открытия формы. Проверьте актуальные данные,
-            закройте форму и откройте её заново. Сохранение старой версии
-            недоступно.
+            Заявка изменилась после открытия формы. Проверьте данные, закройте и
+            откройте форму заново. Старый черновик не будет сохранён поверх
+            новой версии.
           </p>
         )}
         {(localError || error) && (
@@ -329,23 +351,34 @@ export default function ItemEditor({
             {error ?? localError}
           </p>
         )}
-        <div className="employee-actions">
+        <div className="employee-actions employee-reserve-actions">
           <button
-            ref={cancelFocus}
             type="button"
             className="employee-button employee-secondary"
             disabled={locked}
-            onClick={() => onClose(false)}
+            onClick={onClose}
           >
             Отмена
           </button>
-          <button
-            type="submit"
-            className="employee-button employee-primary"
-            disabled={locked || stale || error !== null}
-          >
-            {locked ? 'Сохраняем…' : remove ? 'Удалить позицию' : 'Сохранить'}
-          </button>
+          {originalDraft > 0 && !zero && (
+            <button
+              type="button"
+              className="employee-button employee-secondary"
+              disabled={locked || stale || error !== null}
+              onClick={() => choose('none')}
+            >
+              Снять резерв
+            </button>
+          )}
+          {showSubmit && (
+            <button
+              type="submit"
+              className="employee-button employee-primary"
+              disabled={locked || stale || error !== null}
+            >
+              {locked ? 'Сохраняем…' : cta}
+            </button>
+          )}
           {error && (
             <button
               type="button"

@@ -1,148 +1,115 @@
-import type { HistoryEntry, Snapshot, Item } from '../api';
-import { stageLabels } from '../types';
+import type { Snapshot, HistoryEntry } from '../api';
+import { displayDate, warehouseName, batchLabels } from '../presentation';
 import { moneyText } from '../order-format';
-const date = (at: string) =>
-  new Date(at).toLocaleString('ru-RU', {
-    dateStyle: 'short',
-    timeStyle: 'medium',
-  });
-function itemText(i: Item) {
-  return (
-    i.clientName +
-    ' — ' +
-    i.quantity +
-    ' ' +
-    i.unit +
-    (i.status === 'matched'
-      ? ' · ' +
-        i.supplierName +
-        ' (' +
-        i.supplierSku +
-        ') · ' +
-        moneyText(i.unitPriceKopecks!) +
-        ' за ед. · ' +
-        moneyText(i.lineTotalKopecks!) +
-        (i.shippingEta ? ' · ' + i.shippingEta : '')
-      : ' · В подборе')
-  );
-}
-function describe(event: HistoryEntry): { title: string; lines: string[] } {
-  switch (event.type) {
+function describe(s: Snapshot, e: HistoryEntry): string {
+  switch (e.type) {
     case 'created':
-      return {
-        title: 'Заявка открыта',
-        lines: [
-          stageLabels[event.stage] + ' · Позиций: ' + event.details.count,
-        ],
-      };
-    case 'item_added':
-      return {
-        title: 'Добавлена позиция',
-        lines: [itemText(event.details.after)],
-      };
-    case 'item_updated':
-      return {
-        title: 'Изменена позиция',
-        lines: [
-          'Было: ' + itemText(event.details.before),
-          'Стало: ' + itemText(event.details.after),
-        ],
-      };
-    case 'item_removed':
-      return {
-        title: 'Удалена позиция',
-        lines: [itemText(event.details.before)],
-      };
+      return 'Заявка открыта';
+    case 'selection_started':
+      return 'Начат подбор товаров';
+    case 'selection_changed': {
+      const p = s.catalogue.find((p) => p.id === e.details.productId);
+      const describe = (d: typeof e.details.before) =>
+        'Количество: ' +
+        d.targetQuantity +
+        (d.excluded ? ' · остаток исключён' : '') +
+        ' · ' +
+        d.allocations
+          .filter((a) => a.quantity > 0)
+          .map((a) => warehouseName(s, a.warehouseId) + ': ' + a.quantity)
+          .join('; ');
+      return (
+        (p?.clientName ?? 'Позиция') +
+        ' — изменён подбор. Было: ' +
+        describe(e.details.before) +
+        '. Стало: ' +
+        describe(e.details.after) +
+        '.'
+      );
+    }
     case 'invoice_issued':
-      return {
-        title: 'Счёт выставлен',
-        lines: [
-          event.details.number +
-            ' · ' +
-            moneyText(event.details.totalKopecks) +
-            ' · Позиций: ' +
-            event.details.matched,
-        ],
-      };
+      return (
+        'Счёт выставлен: ' +
+        warehouseName(s, e.details.warehouseId) +
+        ' · ' +
+        e.details.number +
+        ' · ' +
+        moneyText(e.details.totalKopecks)
+      );
+    case 'payment_recorded':
+    case 'preparation_started':
+    case 'shipment_recorded':
     case 'invoice_cancelled':
-      return {
-        title: 'Счёт отозван',
-        lines: [event.details.number + ' · ' + stageLabels[event.stage]],
-      };
-    case 'stage_changed':
-      return {
-        title: stageLabels[event.stage],
-        lines:
-          'importedOfferItemIds' in event.details
-            ? [
-                'Подобрано исходных позиций: ' +
-                  event.details.importedOfferItemIds.length,
-              ]
-            : [
-                'Позиций счёта: ' +
-                  event.details.matched +
-                  ' · ' +
-                  moneyText(event.details.totalKopecks),
-              ],
-      };
+      return (
+        batchLabels[e.details.to] +
+        ': ' +
+        warehouseName(s, e.details.warehouseId) +
+        ' · ' +
+        (s.documents.find((d) => d.documentId === e.details.documentId)
+          ?.number ?? 'Счёт') +
+        ' · ' +
+        moneyText(e.details.totalKopecks)
+      );
+    case 'workspace_reset':
+      return 'Начата обработка новой заявки';
   }
 }
-export default function EventHistory({ snapshot }: { snapshot: Snapshot }) {
+export default function EventHistory({
+  snapshot: s,
+  employee = false,
+}: {
+  snapshot: Snapshot;
+  employee?: boolean;
+}) {
+  const movementLabels = {
+    reserve: 'Резервирование',
+    release: 'Освобождение резерва',
+    commit: 'Включение в счёт',
+    ship: 'Отгрузка',
+    reset_release: 'Освобождение при новой обработке',
+  };
   return (
     <section
       className="cabinet-panel cabinet-history"
       aria-label="История заявки"
     >
       <details>
-        <summary>История заявки · {snapshot.history.length}</summary>
-        <ol className="cabinet-history-list" role="list">
-          {snapshot.history.map((event) => {
-            const entry = describe(event);
-            return (
-              <li key={event.revision}>
-                <strong>{entry.title}</strong>
-                <p>
-                  <time dateTime={event.at}>{date(event.at)}</time>
-                </p>
-                {entry.lines.map((line, i) => (
-                  <p key={i}>{line}</p>
-                ))}
-              </li>
-            );
-          })}
+        <summary>История заявки · {s.history.length}</summary>
+        <ol className="cabinet-history-list">
+          {s.history.map((e) => (
+            <li key={e.revision}>
+              <strong>{describe(s, e)}</strong>
+              <p>
+                <time dateTime={e.at}>{displayDate(e.at)}</time>
+              </p>
+            </li>
+          ))}
         </ol>
-        {snapshot.documents.length > 0 && (
-          <>
-            <h3 className="cabinet-description">Документы</h3>
-            <ul className="cabinet-history-list" role="list">
-              {snapshot.documents.map((d) => (
-                <li key={d.documentId}>
-                  <strong>{d.number}</strong>
-                  <p>
-                    {moneyText(d.totalKopecks)} · Позиций: {d.matched}
-                  </p>
-                  <p>
-                    Выставлен:{' '}
-                    <time dateTime={d.issuedAt}>{date(d.issuedAt)}</time>
-                  </p>
-                  <p>
-                    {d.cancelledAt ? (
-                      <>
-                        Отозван:{' '}
-                        <time dateTime={d.cancelledAt}>
-                          {date(d.cancelledAt)}
-                        </time>
-                      </>
-                    ) : (
-                      'Действующий счёт'
-                    )}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
       </details>
+      {employee && (
+        <details>
+          <summary>Движения товаров · {s.movements.length}</summary>
+          <ol className="cabinet-history-list">
+            {s.movements.map((m) => (
+              <li key={m.id}>
+                <strong>
+                  {movementLabels[m.type]} · {warehouseName(s, m.warehouseId)} ·{' '}
+                  {s.catalogue.find((p) => p.id === m.productId)?.clientName}
+                </strong>
+                <p>
+                  Количество: {m.quantity} · Остаток: {m.before.onHand} →{' '}
+                  {m.after.onHand} · Резерв: {m.before.reserved} →{' '}
+                  {m.after.reserved} · Свободно: {m.before.available} →{' '}
+                  {m.after.available}
+                </p>
+                <p>
+                  <time dateTime={m.at}>{displayDate(m.at)}</time>
+                </p>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
     </section>
   );
 }

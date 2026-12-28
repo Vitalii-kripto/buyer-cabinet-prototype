@@ -1,200 +1,227 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState, useEffect } from 'react';
+import type { ReactNode } from 'react';
 import type {
   Snapshot,
-  Stage,
   Item,
-  AddItemInput,
-  PatchItemInput,
+  WarehouseId,
+  SelectionInput,
+  BatchAction,
+  Document,
 } from '../api';
-import type { ReactNode } from 'react';
+import { moneyText } from '../order-format';
 import Positions from './Positions';
 import ItemEditor from './ItemEditor';
 import type { EditDraft } from './ItemEditor';
-import { moneyText } from '../order-format';
 import './employee.css';
-
-type EmployeePanelProps = {
+type Props = {
   snapshot: Snapshot;
   busy: boolean;
   error: string | null;
-  onAdvance: () => void;
+  onStart: () => void;
   onRefresh: () => void;
   onReset: () => void;
-  onAddItem: (
-    input: AddItemInput,
+  onSelect: (
+    productId: number,
+    input: SelectionInput,
     expectedRevision: number,
   ) => Promise<boolean>;
-  onEditItem: (
-    itemId: number,
-    input: PatchItemInput,
-    expectedRevision: number,
-  ) => Promise<boolean>;
-  onRemoveItem: (itemId: number, expectedRevision: number) => Promise<boolean>;
-  onCancelInvoice: () => void;
+  onIssue: (warehouseId: WarehouseId) => void;
+  onBatchAction: (documentId: string, action: BatchAction) => void;
   invoicePanel: ReactNode;
 };
-
-const nextAction: Record<Exclude<Stage, 'shipped'>, string> = {
-  received: 'Начать подбор',
-  matching: 'Выставить счёт',
-  invoiced: 'Подтвердить оплату',
-  paid: 'Начать подготовку к отгрузке',
-  preparing: 'Отметить отгрузку',
+const batchLabels = {
+  invoiced: 'Счёт выставлен',
+  paid: 'Оплата получена',
+  preparing: 'Готовим к отгрузке',
+  shipped: 'Товары отгружены',
+  cancelled: 'Счёт отозван',
+} as const;
+const actions: Partial<
+  Record<Document['stage'], { action: BatchAction; label: string }>
+> = {
+  invoiced: { action: 'pay', label: 'Подтвердить оплату' },
+  paid: { action: 'prepare', label: 'Начать подготовку к отгрузке' },
+  preparing: { action: 'ship', label: 'Отметить отгрузку' },
 };
-
-function StepList({ snapshot }: { snapshot: Snapshot }) {
-  const index = snapshot.stages.findIndex(
-    (stage) => stage.id === snapshot.stage,
-  );
+const stepStages = ['invoiced', 'paid', 'preparing', 'shipped'] as const;
+const localDate = (date: string) =>
+  new Date(date).toLocaleString('ru-RU', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  });
+function BatchTimeline({ doc }: { doc: Document }) {
+  if (doc.stage === 'cancelled')
+    return (
+      <p className="employee-muted">
+        Счёт отозван; зарезервированные по нему товары освобождены.
+      </p>
+    );
+  const index = stepStages.findIndex((s) => s === doc.stage);
   return (
-    <ol className="employee-steps" role="list">
-      {snapshot.stages.map((stage, i) => (
+    <ol className="employee-batch-steps" role="list">
+      {stepStages.map((stage, i) => (
         <li
-          key={stage.id}
+          key={stage}
           aria-current={i === index ? 'step' : undefined}
           className={
-            i === index
-              ? 'employee-step employee-current'
-              : i < index
-                ? 'employee-step employee-done'
-                : 'employee-step'
+            i === index ? 'employee-current' : i < index ? 'employee-done' : ''
           }
         >
-          <span className="employee-marker" aria-hidden="true">
-            {i + 1}
+          {batchLabels[stage]}{' '}
+          <span>
+            {i === index ? 'Текущий' : i < index ? 'Пройден' : 'Предстоит'}
           </span>
-          <div>
-            <span className="employee-step-name">{stage.label}</span>
-            <span className="employee-step-state">
-              {i < index
-                ? 'Пройден'
-                : i === index
-                  ? 'Текущий'
-                  : i === index + 1
-                    ? 'Следующий'
-                    : 'Предстоит'}
-            </span>
-          </div>
         </li>
       ))}
     </ol>
   );
 }
-
 export default function EmployeePanel({
   snapshot,
   busy,
   error,
-  onAdvance,
+  onStart,
   onRefresh,
   onReset,
-  onAddItem,
-  onEditItem,
-  onRemoveItem,
-  onCancelInvoice,
+  onSelect,
+  onIssue,
+  onBatchAction,
   invoicePanel,
-}: EmployeePanelProps) {
+}: Props) {
   const [draft, setDraft] = useState<EditDraft | null>(null);
-  const positionsHeading = useRef<HTMLDivElement>(null);
-  const editorTrigger = useRef<HTMLElement | null>(null);
-  const terminalHeading = useRef<HTMLHeadingElement>(null);
-  const advanceButton = useRef<HTMLButtonElement>(null);
-  // A disabled native button can lose focus to BODY while the POST is pending.
-  // Restore only the focus owned by this particular confirmed transition.
+  const trigger = useRef<HTMLElement | null>(null),
+    anchor = useRef<HTMLHeadingElement>(null);
+  // Focus ownership tracks only a specific confirmed action, never a routine refresh.
   const pendingFocus = useRef<{
     sessionId: string;
     revision: number;
-    nextStage: Stage;
+    warehouse?: WarehouseId;
+    documentId?: string;
+    expected: string;
   } | null>(null);
-  const session = snapshot;
-  const stage = session.stage;
-  const sessionId = session.sessionId;
-  const revision = session.revision;
-  const editable = stage === 'received' || stage === 'matching';
-  const blocked = busy || error !== null;
-  const activeDraft = draft?.sessionId === sessionId ? draft : null;
-  const cannotIssue = stage === 'matching' && session.view.matched === 0;
-  const openEditor = (kind: EditDraft['kind'], item: Item | null) => {
-    if (!editable || blocked) return;
-    pendingFocus.current = null;
-    editorTrigger.current =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    setDraft({ sessionId, revision, stage, item, kind });
-  };
-
+  const v = snapshot.view;
+  const blocked = busy || error !== null || snapshot.endedAt !== null;
+  const activeDraft = draft?.sessionId === snapshot.sessionId ? draft : null;
   useEffect(() => {
     const cancel = () => {
       pendingFocus.current = null;
     };
-    const onFocus = (event: FocusEvent) => {
+    const focus = (e: FocusEvent) => {
       if (
-        event.target !== advanceButton.current &&
-        event.target !== document.body &&
-        event.target !== document.documentElement
+        e.target !== document.body &&
+        e.target !== document.documentElement &&
+        e.target !== trigger.current
       )
         cancel();
     };
-    const onPointer = (event: PointerEvent) => {
-      if (
-        !(event.target instanceof Node) ||
-        !advanceButton.current?.contains(event.target)
-      )
-        cancel();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') cancel();
     };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Tab') cancel();
-    };
-    document.addEventListener('focusin', onFocus);
-    document.addEventListener('pointerdown', onPointer, true);
-    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('focusin', focus);
+    document.addEventListener('keydown', key, true);
+    document.addEventListener('pointerdown', cancel, true);
     window.addEventListener('blur', cancel);
     return () => {
-      document.removeEventListener('focusin', onFocus);
-      document.removeEventListener('pointerdown', onPointer, true);
-      document.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('focusin', focus);
+      document.removeEventListener('keydown', key, true);
+      document.removeEventListener('pointerdown', cancel, true);
       window.removeEventListener('blur', cancel);
       cancel();
     };
   }, []);
-
   useEffect(() => {
     const intent = pendingFocus.current;
     if (!intent) return;
-    if (error !== null || sessionId !== intent.sessionId) {
+    if (error !== null || snapshot.sessionId !== intent.sessionId) {
       pendingFocus.current = null;
       return;
     }
     if (busy) return;
     pendingFocus.current = null;
-    if (revision !== intent.revision + 1 || stage !== intent.nextStage) return;
+    if (snapshot.revision !== intent.revision + 1) return;
     const active = document.activeElement;
     if (
       active !== document.body &&
       active !== document.documentElement &&
-      active !== advanceButton.current
+      active !== trigger.current
     )
       return;
-    if (stage === 'shipped') terminalHeading.current?.focus();
-    else advanceButton.current?.focus();
-  }, [busy, error, sessionId, revision, stage]);
-
-  const currentIndex = session.stages.findIndex(
-    (entry) => entry.id === session.stage,
-  );
-  const current = session.stages[currentIndex];
-  const next = session.stages[currentIndex + 1];
-
+    if (intent.expected === 'started' && snapshot.stage !== 'received') {
+      anchor.current?.focus();
+      return;
+    }
+    const doc = intent.documentId
+      ? snapshot.documents.find((d) => d.documentId === intent.documentId)
+      : snapshot.documents.find(
+          (d) =>
+            d.warehouseId === intent.warehouse &&
+            d.revision === snapshot.revision,
+        );
+    if (!doc || doc.stage !== intent.expected) return;
+    const section = document.getElementById('employee-batch-' + doc.documentId);
+    (
+      section?.querySelector<HTMLElement>('[data-batch-next]') ??
+      section?.querySelector<HTMLElement>('h3')
+    )?.focus();
+  }, [snapshot, busy, error]);
+  function perform(
+    element: HTMLButtonElement,
+    expected: string,
+    callback: () => void,
+    warehouse?: WarehouseId,
+    documentId?: string,
+  ) {
+    if (blocked) return;
+    trigger.current = element;
+    pendingFocus.current =
+      document.activeElement === element
+        ? {
+            sessionId: snapshot.sessionId,
+            revision: snapshot.revision,
+            expected,
+            warehouse,
+            documentId,
+          }
+        : null;
+    callback();
+  }
+  function open(item: Item) {
+    if (blocked) return;
+    const product = snapshot.catalogue.find((p) => p.id === item.id);
+    if (!product) return;
+    pendingFocus.current = null;
+    trigger.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    setDraft({
+      sessionId: snapshot.sessionId,
+      revision: snapshot.revision,
+      item,
+      product,
+      received: snapshot.stage === 'received',
+    });
+  }
+  function close() {
+    const previous = trigger.current;
+    setDraft(null);
+    requestAnimationFrame(() => {
+      if (
+        document.activeElement === document.body ||
+        document.activeElement === document.documentElement
+      ) {
+        if (previous?.isConnected && !previous.matches(':disabled'))
+          previous.focus();
+        else anchor.current?.focus();
+      }
+    });
+  }
   return (
     <div className="employee-panel" aria-busy={busy}>
       {error && (
         <div className="employee-error" role="alert">
-          <strong>{error}</strong>
-          <p>
-            Данные могут быть устаревшими. Обновите их перед следующим
-            переходом.
-          </p>
+          {error}
+          <p>Показано последнее полученное состояние.</p>
         </div>
       )}
       <div className="employee-overview">
@@ -202,88 +229,44 @@ export default function EmployeePanel({
           className="employee-card employee-status-card"
           aria-labelledby="employee-stage-title"
         >
-          <p className="employee-muted">
-            {busy || error ? 'Последнее полученное состояние' : 'Текущий этап'}{' '}
-            · Этап {currentIndex + 1} из {session.stages.length}
+          <p className="employee-muted">Статус заявки</p>
+          <h2 id="employee-stage-title">{v.statusLabel}</h2>
+          <p>
+            Полностью отгружено позиций: {v.fulfilledPositions} из {v.count}
           </p>
-          <h2 id="employee-stage-title">{current?.label}</h2>
-
-          {stage === 'shipped' ? (
-            <div className="employee-terminal">
-              <h3 ref={terminalHeading} tabIndex={-1}>
-                Обработка позиций счёта завершена
-              </h3>
-              <p>
-                Отмечена отгрузка {session.view.matched} из {session.view.count}{' '}
-                позиций.{' '}
-                {session.view.pending > 0 &&
-                  `Не включено в оплату и отгрузку: ${session.view.pending}.`}
-              </p>
-            </div>
-          ) : (
-            stage &&
-            next && (
-              <div className="employee-next">
-                <h3>Следующее действие</h3>
-                <p className="employee-transition">
-                  {current?.label} → {next.label}
-                </p>
-                {stage === 'invoiced' && session.view.totalKopecks !== null && (
-                  <p>
-                    Фиксируется оплата {moneyText(session.view.totalKopecks)} за{' '}
-                    {session.view.matched} позиций.
-                  </p>
-                )}
-                {stage === 'preparing' && (
-                  <p>
-                    Отмечается отгрузка {session.view.matched} позиций.{' '}
-                    {session.view.pending > 0 &&
-                      `В подборе: ${session.view.pending}.`}
-                  </p>
-                )}
-                <button
-                  type="button"
-                  className="employee-button employee-primary"
-                  ref={advanceButton}
-                  disabled={blocked || cannotIssue}
-                  onClick={(event) => {
-                    if (blocked || cannotIssue) return;
-                    pendingFocus.current =
-                      document.activeElement === event.currentTarget &&
-                      session.sessionId
-                        ? {
-                            sessionId: session.sessionId,
-                            revision: session.revision,
-                            nextStage: next.id,
-                          }
-                        : null;
-                    onAdvance();
-                  }}
-                >
-                  {nextAction[stage]}
-                </button>
-                {cannotIssue && (
-                  <p className="employee-warning">
-                    Для выставления счёта подберите хотя бы одну позицию.
-                  </p>
-                )}
-                {stage === 'invoiced' && (
-                  <button
-                    type="button"
-                    className="employee-button employee-secondary"
-                    disabled={blocked}
-                    onClick={() => {
-                      if (!blocked) {
-                        pendingFocus.current = null;
-                        onCancelInvoice();
-                      }
-                    }}
-                  >
-                    Отозвать счёт
-                  </button>
-                )}
+          {v.partial && (
+            <p className="employee-warning">
+              Часть заявки ещё ожидает подбора или отгрузки.
+            </p>
+          )}
+          {v.complete && (
+            <p className="employee-terminal">
+              Обработка заявки завершена. Отгружено единиц: {v.shippedQuantity}.
+            </p>
+          )}
+          <dl className="employee-summary">
+            {[
+              { label: 'Выбрано', qty: v.selectedQuantity },
+              { label: 'В резерве', qty: v.reservedQuantity },
+              { label: 'В счетах', qty: v.invoicedQuantity },
+              { label: 'Оплачено', qty: v.paidQuantity },
+              { label: 'Отгружено', qty: v.shippedQuantity },
+            ].map((x) => (
+              <div key={x.label}>
+                <dt>{x.label}</dt>
+                <dd>{x.qty} ед.</dd>
               </div>
-            )
+            ))}
+          </dl>
+          {snapshot.stage === 'received' && (
+            <button
+              className="employee-button employee-primary"
+              type="button"
+              disabled={blocked}
+              onClick={(e) => perform(e.currentTarget, 'started', onStart)}
+            >
+              Начать подбор
+            </button>
           )}
         </section>
         {invoicePanel}
@@ -294,10 +277,8 @@ export default function EmployeePanel({
           className="employee-button employee-secondary"
           disabled={busy}
           onClick={() => {
-            if (!busy) {
-              pendingFocus.current = null;
-              onRefresh();
-            }
+            pendingFocus.current = null;
+            onRefresh();
           }}
         >
           Обновить данные
@@ -305,85 +286,184 @@ export default function EmployeePanel({
         <button
           type="button"
           className="employee-button employee-secondary"
-          disabled={busy}
+          disabled={blocked}
           onClick={() => {
-            if (!busy) {
-              pendingFocus.current = null;
-              onReset();
-            }
+            pendingFocus.current = null;
+            onReset();
           }}
         >
           Начать обработку заново
         </button>
       </div>
-      <section className="employee-card" aria-label="Этапы обработки">
-        <div className="employee-timeline-desktop">
-          <h2>Этапы обработки</h2>
-          <StepList snapshot={session} />
-        </div>
-        <details className="employee-timeline-mobile">
-          <summary>
-            Все этапы обработки · {currentIndex + 1} из {session.stages.length}
-          </summary>
-          <StepList snapshot={session} />
-        </details>
-      </section>
-      <div
-        className="employee-items-toolbar"
-        ref={positionsHeading}
-        tabIndex={-1}
+      <section
+        className="employee-card"
+        aria-labelledby="employee-warehouse-title"
       >
-        <p className="employee-muted">
-          {editable
-            ? stage === 'received'
-              ? 'Добавляйте и уточняйте товары заявки. Предложения поставщиков доступны на этапе подбора.'
-              : 'Добавляйте товары, уточняйте количество и предложения поставщиков.'
-            : stage === 'invoiced'
-              ? 'Для изменения товаров сначала отзовите неоплаченный счёт.'
-              : 'После подтверждения оплаты товары и счёт нельзя изменять.'}
-        </p>
-        {editable && (
+        <h2 id="employee-warehouse-title" ref={anchor} tabIndex={-1}>
+          Склады и отгрузки
+        </h2>
+        <div className="employee-warehouses">
+          {snapshot.warehouses.map((w) => {
+            const drafts = snapshot.view.items.flatMap((i) =>
+              i.allocations
+                .filter((a) => a.warehouseId === w.id && a.draft > 0)
+                .map((a) => ({
+                  quantity: a.draft,
+                  price:
+                    snapshot.catalogue.find((p) => p.id === i.id)
+                      ?.unitPriceKopecks ?? 0,
+                })),
+            );
+            const total = drafts.reduce((s, a) => s + a.quantity * a.price, 0);
+            const docs = snapshot.documents.filter(
+              (d) => d.warehouseId === w.id,
+            );
+            const active = docs.some(
+              (d) => d.stage !== 'shipped' && d.stage !== 'cancelled',
+            );
+            return (
+              <section
+                key={w.id}
+                className="employee-warehouse"
+                data-warehouse={w.id}
+                aria-label={w.name}
+              >
+                <h3>{w.name}</h3>
+                <p className="employee-muted">
+                  Ожидаемый срок: {w.leadBusinessDays} раб. дн. после оплаты
+                </p>
+                <p>
+                  Резерв до счёта: {drafts.reduce((s, a) => s + a.quantity, 0)}{' '}
+                  ед. · {moneyText(total)}
+                </p>
+                <button
+                  className="employee-button employee-primary"
+                  type="button"
+                  disabled={
+                    blocked ||
+                    snapshot.stage === 'received' ||
+                    active ||
+                    !drafts.length
+                  }
+                  onClick={(e) =>
+                    perform(
+                      e.currentTarget,
+                      'invoiced',
+                      () => onIssue(w.id),
+                      w.id,
+                    )
+                  }
+                >
+                  Выставить счёт — {w.name}
+                </button>
+                {active && (
+                  <p className="employee-muted">
+                    Сначала завершите или отзовите действующий счёт этого
+                    склада.
+                  </p>
+                )}
+                {docs.map((d) => {
+                  const next = actions[d.stage];
+                  return (
+                    <article
+                      key={d.documentId}
+                      id={'employee-batch-' + d.documentId}
+                      className="employee-batch"
+                    >
+                      <h3 tabIndex={-1}>{batchLabels[d.stage]}</h3>
+                      <p className="employee-muted">{d.number}</p>
+                      <p>
+                        {moneyText(d.totalKopecks)} · Позиций: {d.lines.length}{' '}
+                        · Единиц:{' '}
+                        {d.lines.reduce((sum, l) => sum + l.quantity, 0)}
+                      </p>
+                      <BatchTimeline doc={d} />
+                      {d.plannedDate && (
+                        <p>
+                          Плановая дата отгрузки:{' '}
+                          <time dateTime={d.plannedDate}>
+                            {d.plannedDate.split('-').reverse().join('.')}
+                          </time>
+                        </p>
+                      )}
+                      {d.paidAt && (
+                        <p className="employee-muted">
+                          Оплата отмечена:{' '}
+                          <time dateTime={d.paidAt}>{localDate(d.paidAt)}</time>
+                        </p>
+                      )}
+                      {d.shippedAt && (
+                        <p className="employee-muted">
+                          Отгрузка отмечена:{' '}
+                          <time dateTime={d.shippedAt}>
+                            {localDate(d.shippedAt)}
+                          </time>
+                        </p>
+                      )}
+                      {next && (
+                        <button
+                          type="button"
+                          data-batch-next
+                          className="employee-button employee-primary"
+                          disabled={blocked}
+                          onClick={(e) =>
+                            perform(
+                              e.currentTarget,
+                              next.action === 'pay'
+                                ? 'paid'
+                                : next.action === 'prepare'
+                                  ? 'preparing'
+                                  : 'shipped',
+                              () => onBatchAction(d.documentId, next.action),
+                              w.id,
+                              d.documentId,
+                            )
+                          }
+                        >
+                          {next.label}
+                        </button>
+                      )}
+                      {d.stage === 'invoiced' && (
+                        <button
+                          type="button"
+                          className="employee-button employee-secondary"
+                          disabled={blocked}
+                          onClick={(e) =>
+                            perform(
+                              e.currentTarget,
+                              'cancelled',
+                              () => onBatchAction(d.documentId, 'cancel'),
+                              w.id,
+                              d.documentId,
+                            )
+                          }
+                        >
+                          Отозвать счёт
+                        </button>
+                      )}
+                    </article>
+                  );
+                })}
+              </section>
+            );
+          })}
+        </div>
+      </section>
+      <Positions
+        items={v.items}
+        catalogue={snapshot.catalogue}
+        warehouses={snapshot.warehouses}
+        renderActions={(item) => (
           <button
             type="button"
-            className="employee-button employee-primary"
-            disabled={blocked || session.view.count >= 100}
-            onClick={() => openEditor('add', null)}
+            className="employee-button employee-secondary"
+            disabled={blocked}
+            aria-label={'Распределить позицию ' + item.id}
+            onClick={() => open(item)}
           >
-            Добавить товар
+            Распределить
           </button>
         )}
-        {editable && session.view.count >= 100 && (
-          <p className="employee-muted">Достигнут предел в 100 позиций.</p>
-        )}
-      </div>
-      <Positions
-        items={session.view.items}
-        renderActions={
-          editable
-            ? (item) => (
-                <>
-                  <button
-                    type="button"
-                    className="employee-button employee-secondary"
-                    disabled={blocked}
-                    aria-label={`Редактировать позицию ${item.id}`}
-                    onClick={() => openEditor('edit', item)}
-                  >
-                    Редактировать
-                  </button>
-                  <button
-                    type="button"
-                    className="employee-button employee-secondary employee-remove"
-                    disabled={blocked}
-                    aria-label={`Удалить позицию ${item.id}`}
-                    onClick={() => openEditor('remove', item)}
-                  >
-                    Удалить
-                  </button>
-                </>
-              )
-            : undefined
-        }
       />
       {activeDraft && (
         <ItemEditor
@@ -391,25 +471,9 @@ export default function EmployeePanel({
           snapshot={snapshot}
           busy={busy}
           error={error}
-          onAdd={onAddItem}
-          onEdit={onEditItem}
-          onRemove={onRemoveItem}
+          onSelect={onSelect}
           onRefresh={onRefresh}
-          onClose={() => {
-            const trigger = editorTrigger.current;
-            editorTrigger.current = null;
-            setDraft(null);
-            requestAnimationFrame(() => {
-              if (
-                document.activeElement !== document.body &&
-                document.activeElement !== document.documentElement
-              )
-                return;
-              if (trigger?.isConnected && !trigger.matches(':disabled'))
-                trigger.focus();
-              else positionsHeading.current?.focus();
-            });
-          }}
+          onClose={close}
         />
       )}
     </div>

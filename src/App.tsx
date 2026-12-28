@@ -2,27 +2,32 @@ import { useEffect, useRef, useState } from 'react';
 import { Package, ExternalLink } from 'lucide-react';
 import {
   ApiError,
-  advance,
+  startSelection,
+  selectProduct,
+  issueInvoice,
+  batchAction,
   downloadInvoice,
   getSession,
-  addItem,
-  editItem,
-  removeItem,
-  cancelInvoice,
 } from './api';
-import type { Snapshot, AddItemInput, PatchItemInput } from './api';
-import { stageIds, stageLabels } from './types';
+import type {
+  Snapshot,
+  SelectionInput,
+  WarehouseId,
+  BatchAction,
+  Document,
+} from './api';
 import {
   openWorkspace,
   rawWorkspace,
   readWorkspace,
   replaceWorkspace,
+  resetWorkspace,
   workspaceKey,
   workspaceMatches,
   WorkspaceError,
 } from './workspace';
 import type { Workspace } from './workspace';
-import StatusOverview, { StageTimeline } from './components/StatusOverview';
+import StatusOverview from './components/StatusOverview';
 import InvoiceSummary from './components/InvoiceSummary';
 import PayerDetails from './components/PayerDetails';
 import Positions from './components/Positions';
@@ -34,7 +39,9 @@ const roleFromHash = (): Role =>
   location.hash === '#/employee' ? 'employee' : 'buyer';
 const unavailable = (e: unknown) =>
   e instanceof ApiError &&
-  (e.status === 401 || (e.status === 404 && e.code !== 'ITEM_NOT_FOUND'));
+  (e.status === 401 ||
+    (e.status === 404 &&
+      !['ITEM_NOT_FOUND', 'DOCUMENT_NOT_FOUND'].includes(e.code)));
 const workspaceMessage = (e: unknown) =>
   e instanceof WorkspaceError
     ? e.kind === 'unsupported'
@@ -63,6 +70,10 @@ function errorState(e: unknown): OpenError {
 }
 export default function App() {
   const [role, setRole] = useState<Role>(roleFromHash);
+  useEffect(() => {
+    document.title =
+      role === 'employee' ? 'Кабинет сотрудника' : 'Кабинет покупателя';
+  }, [role]);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [failure, setFailure] = useState<OpenError | null>(null);
   const [opening, setOpening] = useState(true);
@@ -155,7 +166,7 @@ export default function App() {
       operation.current = false;
     }
   }
-  async function reset() {
+  async function reset(revision: number) {
     const before = current.current;
     if (role !== 'employee' || !before || operation.current) return;
     // Capture the exact identity before confirmation; competing reset calls compare it under the lock.
@@ -170,14 +181,21 @@ export default function App() {
     setResetError(null);
     const mine = ++generation.current;
     try {
-      const next = await replaceWorkspace(before.raw, 'received');
+      const next = await resetWorkspace(before.raw, revision);
       if (mounted.current && mine === generation.current) {
         if (workspaceMatches(next.raw)) adopt(next);
         else adopt(readWorkspace());
       }
     } catch (e) {
-      if (mounted.current && mine === generation.current)
-        setResetError(workspaceMessage(e) + ' Предыдущая заявка сохранена.');
+      if (mounted.current && mine === generation.current) {
+        fail(e);
+        setFailure({
+          message:
+            'Не удалось подтвердить начало новой обработки. Предыдущая заявка могла быть завершена на сервере. Проверьте её состояние перед повторным действием.',
+          reopen: false,
+          expected: before.raw,
+        });
+      }
     } finally {
       operation.current = false;
       if (mounted.current) setResetting(false);
@@ -191,7 +209,8 @@ export default function App() {
     setWorkspace(null);
     setOpening(false);
     setFailure({
-      message: 'Доступ к заявке недоступен или истёк. Откройте заявку заново.',
+      message:
+        'Обработка этой заявки завершена или срок доступа истёк. Откройте новую заявку.',
       reopen: true,
       expected: raw,
     });
@@ -275,7 +294,7 @@ type Props = {
   role: Role;
   resetting: boolean;
   resetError: string | null;
-  onReset: () => void;
+  onReset: (revision: number) => Promise<void>;
   onDismissResetError: () => void;
   onExpire: () => void;
   cancelActive: React.RefObject<(() => void) | null>;
@@ -297,9 +316,9 @@ function OrderWorkspace({
   const [fresh, setFresh] = useState(false);
   const [denied, setDenied] = useState(false);
   const [notice, setNotice] = useState('');
-  const [downloadBusy, setDownloadBusy] = useState(false);
+  const [downloadBusy, setDownloadBusy] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const [timelineOpen, setTimelineOpen] = useState(false);
+
   const snapshotRef = useRef<Snapshot | null>(null);
   const readRef = useRef<AbortController | null>(null);
   const writeRef = useRef<AbortController | null>(null);
@@ -318,7 +337,7 @@ function OrderWorkspace({
   function cancelDownload() {
     downloadRef.current?.abort();
     downloadRef.current = null;
-    setDownloadBusy(false);
+    setDownloadBusy(null);
   }
   function markStale(message: string) {
     staleRef.current = true;
@@ -327,6 +346,10 @@ function OrderWorkspace({
     cancelDownload();
   }
   function accept(next: Snapshot) {
+    if (next.endedAt) {
+      expireRef.current();
+      return;
+    }
     const previous = snapshotRef.current;
     if (
       previous &&
@@ -336,16 +359,11 @@ function OrderWorkspace({
     )
       throw new ApiError(409, 'STALE_RESPONSE');
     if (!previous || next.revision !== previous.revision) {
-      if (
-        previous &&
-        (previous.revision !== next.revision ||
-          previous.invoice.sha256 !== next.invoice.sha256)
-      )
-        cancelDownload();
+      if (previous && previous.revision !== next.revision) cancelDownload();
       snapshotRef.current = next;
       setSnapshot(next);
       setNotice(
-        stageLabels[next.stage] +
+        next.view.statusLabel +
           '. Подобрано ' +
           next.view.matched +
           ' из ' +
@@ -384,7 +402,10 @@ function OrderWorkspace({
       if (!controller.signal.aborted && valid()) accept(next);
     } catch (e) {
       if (controller.signal.aborted || !valid()) return;
-      if (unavailable(e)) {
+      if (
+        unavailable(e) ||
+        (e instanceof ApiError && e.code === 'WORKSPACE_ENDED')
+      ) {
         expireRef.current();
         return;
       }
@@ -478,13 +499,16 @@ function OrderWorkspace({
     try {
       const result = await perform(before, controller.signal);
       if (controller.signal.aborted || !valid()) return false;
-      if (!verifyResult(before, result))
+      if (result.endedAt || !verifyResult(before, result))
         throw new ApiError(502, 'INVALID_RESPONSE');
       accept(result);
       return true;
     } catch (e) {
       if (controller.signal.aborted || !valid()) return false;
-      if (unavailable(e)) {
+      if (
+        unavailable(e) ||
+        (e instanceof ApiError && e.code === 'WORKSPACE_ENDED')
+      ) {
         expireRef.current();
         return false;
       }
@@ -516,119 +540,70 @@ function OrderWorkspace({
       }
     }
   }
-  const editable = (s: Snapshot) =>
-    s.stage === 'received' || s.stage === 'matching';
-  function eventIs(s: Snapshot, type: string, itemId?: number) {
-    const last = s.history.at(-1);
-    return (
-      last?.type === type &&
-      (itemId === undefined ||
-        ('itemId' in last.details && last.details.itemId === itemId))
-    );
-  }
-  function onAdd(input: AddItemInput, revision: number) {
-    const before = snapshotRef.current;
-    if (!before || !editable(before)) return Promise.resolve(false);
+  function onSelect(
+    productId: number,
+    input: SelectionInput,
+    revision: number,
+  ) {
     return mutate(
       revision,
       (s, signal) =>
-        addItem(
+        selectProduct(
           credentials.sessionId,
           credentials.employeeToken,
+          productId,
           input,
           s.revision,
           signal,
         ),
-      (s, n) =>
-        n.stage === s.stage &&
-        eventIs(n, 'item_added') &&
-        n.view.count === s.view.count + 1,
+      (s, n) => {
+        if (n.revision === s.revision)
+          return JSON.stringify(s) === JSON.stringify(n);
+        const event = n.history.at(-1),
+          item = n.view.items.find((i) => i.id === productId);
+        return (
+          event?.type === 'selection_changed' &&
+          event.details.productId === productId &&
+          item?.targetQuantity === input.targetQuantity &&
+          item.excluded === input.excluded &&
+          item.allocations.every(
+            (a) =>
+              a.draft ===
+              (input.allocations.find((x) => x.warehouseId === a.warehouseId)
+                ?.quantity ?? 0),
+          )
+        );
+      },
     );
   }
-  function onEdit(id: number, input: PatchItemInput, revision: number) {
+  function onStart() {
     const before = snapshotRef.current;
-    if (!before || !editable(before)) return Promise.resolve(false);
-    return mutate(
-      revision,
-      (s, signal) =>
-        editItem(
-          credentials.sessionId,
-          credentials.employeeToken,
-          id,
-          input,
-          s.revision,
-          signal,
-        ),
-      (s, n) =>
-        n.stage === s.stage &&
-        n.view.count === s.view.count &&
-        (n.revision === s.revision
-          ? JSON.stringify(n) === JSON.stringify(s)
-          : eventIs(n, 'item_updated', id)),
-    );
-  }
-  function onRemove(id: number, revision: number) {
-    const before = snapshotRef.current;
-    if (!before || !editable(before)) return Promise.resolve(false);
-    return mutate(
-      revision,
-      (s, signal) =>
-        removeItem(
-          credentials.sessionId,
-          credentials.employeeToken,
-          id,
-          s.revision,
-          signal,
-        ),
-      (s, n) =>
-        n.stage === s.stage &&
-        eventIs(n, 'item_removed', id) &&
-        n.view.count === s.view.count - 1 &&
-        !n.view.items.some((i) => i.id === id),
-    );
-  }
-  async function next() {
-    const before = snapshotRef.current;
-    if (
-      !before ||
-      before.stage === 'shipped' ||
-      writeRef.current ||
-      staleRef.current ||
-      resetRef.current ||
-      denied ||
-      !valid()
-    )
-      return;
-    if (before.stage === 'matching' && before.view.matched === 0) return;
-    const confirmation =
-      before.stage === 'matching'
-        ? 'Выставить счёт по подобранным позициям? Редактирование будет недоступно до отзыва неоплаченного счёта.'
-        : before.stage === 'invoiced'
-          ? 'Подтвердить оплату позиций счёта? Реальный платёж не выполняется.'
-          : before.stage === 'preparing'
-            ? 'Отметить отгрузку позиций счёта? Реальная отгрузка не выполняется.'
-            : null;
-    if (confirmation && !window.confirm(confirmation)) return;
-    await mutate(
+    if (!before || before.stage !== 'received') return;
+    void mutate(
       before.revision,
       (s, signal) =>
-        advance(
+        startSelection(
           credentials.sessionId,
           credentials.employeeToken,
           s.revision,
-          confirmation !== null,
           signal,
         ),
-      (s, n) =>
-        stageIds.indexOf(n.stage) === stageIds.indexOf(s.stage) + 1 &&
-        eventIs(n, s.stage === 'matching' ? 'invoice_issued' : 'stage_changed'),
+      (_s, n) => n.history.at(-1)?.type === 'selection_started',
     );
   }
-  async function revoke() {
+  function onIssue(warehouseId: WarehouseId) {
     const before = snapshotRef.current;
     if (
       !before ||
-      before.stage !== 'invoiced' ||
+      before.stage === 'received' ||
+      !before.view.items.some((i) =>
+        i.allocations.some((a) => a.warehouseId === warehouseId && a.draft > 0),
+      ) ||
+      before.documents.some(
+        (d) =>
+          d.warehouseId === warehouseId &&
+          ['invoiced', 'paid', 'preparing'].includes(d.stage),
+      ) ||
       writeRef.current ||
       staleRef.current ||
       resetRef.current ||
@@ -636,28 +611,82 @@ function OrderWorkspace({
       !valid()
     )
       return;
+    const name = before.warehouses.find((w) => w.id === warehouseId)?.name;
     if (
       !window.confirm(
-        'Отозвать неоплаченный счёт? Он останется в истории, а заявка вернётся к подбору товаров.',
+        'Выставить счёт по зарезервированным позициям: ' + name + '?',
       )
     )
       return;
-    await mutate(
+    void mutate(
       before.revision,
       (s, signal) =>
-        cancelInvoice(
+        issueInvoice(
           credentials.sessionId,
           credentials.employeeToken,
+          warehouseId,
           s.revision,
           signal,
         ),
-      (_s, n) =>
-        n.stage === 'matching' &&
-        eventIs(n, 'invoice_cancelled') &&
-        n.invoice.status === 'unavailable',
+      (_s, n) => {
+        const e = n.history.at(-1);
+        return (
+          e?.type === 'invoice_issued' && e.details.warehouseId === warehouseId
+        );
+      },
     );
   }
-  async function download() {
+  function onBatchAction(documentId: string, action: BatchAction) {
+    const before = snapshotRef.current,
+      d = before?.documents.find((x) => x.documentId === documentId);
+    const expected = {
+      pay: 'invoiced',
+      prepare: 'paid',
+      ship: 'preparing',
+      cancel: 'invoiced',
+    } as const;
+    const destination = {
+      pay: 'paid',
+      prepare: 'preparing',
+      ship: 'shipped',
+      cancel: 'cancelled',
+    } as const;
+    if (
+      !before ||
+      !d ||
+      d.stage !== expected[action] ||
+      writeRef.current ||
+      staleRef.current ||
+      resetRef.current ||
+      denied ||
+      !valid()
+    )
+      return;
+    const message = {
+      pay: 'Подтвердить оплату счёта? Реальный платёж не выполняется.',
+      prepare: null,
+      ship: 'Отметить отгрузку партии? Реальная отгрузка не выполняется.',
+      cancel: 'Отозвать неоплаченный счёт? Резерв будет освобождён.',
+    }[action];
+    if (message && !window.confirm(message)) return;
+    void mutate(
+      before.revision,
+      (s, signal) =>
+        batchAction(
+          credentials.sessionId,
+          credentials.employeeToken,
+          documentId,
+          action,
+          s.revision,
+          message !== null,
+          signal,
+        ),
+      (_s, n) =>
+        n.documents.find((x) => x.documentId === documentId)?.stage ===
+        destination[action],
+    );
+  }
+  async function download(invoice: Document) {
     const before = snapshotRef.current;
     if (
       !before ||
@@ -666,18 +695,21 @@ function OrderWorkspace({
       downloadRef.current ||
       writeRef.current ||
       resetRef.current ||
-      !before.view.invoiceAvailable
+      !before.documents.some(
+        (d) => d.documentId === invoice.documentId && d.stage !== 'cancelled',
+      )
     )
       return;
     readRef.current?.abort();
     readRef.current = null;
     const controller = new AbortController();
     downloadRef.current = controller;
-    setDownloadBusy(true);
+    setDownloadBusy(invoice.documentId);
     setDownloadError(null);
     try {
       await downloadInvoice(
         before,
+        invoice,
         role === 'buyer' ? credentials.readerToken : credentials.employeeToken,
         controller.signal,
         () =>
@@ -685,13 +717,21 @@ function OrderWorkspace({
           !staleRef.current &&
           !resetRef.current &&
           snapshotRef.current?.revision === before.revision &&
-          snapshotRef.current?.invoice.sha256 === before.invoice.sha256,
+          snapshotRef.current?.documents.some(
+            (d) =>
+              d.documentId === invoice.documentId &&
+              d.sha256 === invoice.sha256 &&
+              d.stage !== 'cancelled',
+          ) === true,
       );
       if (!controller.signal.aborted && valid())
         setNotice('Файл передан браузеру.');
     } catch (e) {
       if (controller.signal.aborted || !valid()) return;
-      if (unavailable(e)) {
+      if (
+        unavailable(e) ||
+        (e instanceof ApiError && e.code === 'WORKSPACE_ENDED')
+      ) {
         expireRef.current();
         return;
       }
@@ -701,7 +741,7 @@ function OrderWorkspace({
     } finally {
       if (downloadRef.current === controller) {
         downloadRef.current = null;
-        if (valid()) setDownloadBusy(false);
+        if (valid()) setDownloadBusy(null);
       }
     }
   }
@@ -736,7 +776,7 @@ function OrderWorkspace({
       disabled={!fresh || busy || resetting}
       busy={downloadBusy}
       error={downloadError}
-      onDownload={() => void download()}
+      onDownload={(invoice) => void download(invoice)}
     />
   );
   return (
@@ -759,25 +799,32 @@ function OrderWorkspace({
             snapshot={snapshot}
             busy={busy || resetting}
             error={error || (denied ? 'Доступен только просмотр.' : null)}
-            onAdvance={() => void next()}
+            onStart={onStart}
             onRefresh={() => {
               onDismissResetError();
               void refresh(true);
             }}
             onReset={() => {
-              if (!writeRef.current && !resetRef.current) {
+              if (
+                !writeRef.current &&
+                !resetRef.current &&
+                !staleRef.current &&
+                valid()
+              ) {
                 cancelDownload();
-                onReset();
+                resetRef.current = true;
+                void onReset(snapshot.revision).finally(() => {
+                  resetRef.current = false;
+                });
               }
             }}
-            onAddItem={onAdd}
-            onEditItem={onEdit}
-            onRemoveItem={onRemove}
-            onCancelInvoice={() => void revoke()}
+            onSelect={onSelect}
+            onIssue={onIssue}
+            onBatchAction={onBatchAction}
             invoicePanel={invoicePanel}
           />
           <PayerDetails payer={snapshot.payer} />
-          <EventHistory snapshot={snapshot} />
+          <EventHistory snapshot={snapshot} employee />
         </>
       ) : (
         <>
@@ -799,12 +846,10 @@ function OrderWorkspace({
               <StatusOverview snapshot={snapshot} />
               {invoicePanel}
             </div>
-            <StageTimeline
-              snapshot={snapshot}
-              open={timelineOpen}
-              onToggle={() => setTimelineOpen((v) => !v)}
+            <Positions
+              items={snapshot.view.items}
+              warehouses={snapshot.warehouses}
             />
-            <Positions items={snapshot.view.items} />
             <PayerDetails payer={snapshot.payer} />
             <EventHistory snapshot={snapshot} />
           </div>

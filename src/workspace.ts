@@ -1,13 +1,13 @@
-import { createSession } from './api';
+import { createSession, resetSession } from './api';
 import { sessionCredentialsSchema } from './types';
 import type { SessionCredentials } from './types';
 
-export const workspaceKey = 'buyer-cabinet-v3-workspace-v2';
+export const workspaceKey = 'buyer-cabinet-v3-workspace-v3';
 const lockName = workspaceKey + ':provision';
 export class WorkspaceError extends Error {
   constructor(
     public readonly kind:
-      'unsupported' | 'invalid' | 'expired' | 'changed' | 'create',
+      'unsupported' | 'invalid' | 'expired' | 'changed' | 'create' | 'reset',
   ) {
     super('Workspace unavailable');
     this.name = 'WorkspaceError';
@@ -66,6 +66,12 @@ async function provision(
   } catch {
     throw new WorkspaceError('create');
   }
+  return commitWorkspace(result, expected);
+}
+function commitWorkspace(
+  result: Awaited<ReturnType<typeof createSession>>,
+  expected: string | null,
+): Workspace {
   const { sessionId, readerToken, employeeToken, expiresAt } = result;
   const credentials = sessionCredentialsSchema.parse({
     sessionId,
@@ -133,5 +139,31 @@ export async function replaceWorkspace(
     return actual === expected
       ? provision(initialStage, expected)
       : adoptChanged();
+  }, adoptChanged);
+}
+
+export async function resetWorkspace(
+  expected: string,
+  revision: number,
+): Promise<Workspace> {
+  const adoptChanged = () => {
+    const actual = rawWorkspace();
+    if (actual === expected || actual === null)
+      throw new WorkspaceError('reset');
+    return readWorkspace();
+  };
+  return withProvisionLock(async () => {
+    if (rawWorkspace() !== expected) return adoptChanged();
+    const old = decodeWorkspace(expected);
+    try {
+      const result = await resetSession(
+        old.sessionId,
+        old.employeeToken,
+        revision,
+      );
+      return commitWorkspace(result, expected);
+    } catch {
+      throw new WorkspaceError('reset');
+    }
   }, adoptChanged);
 }

@@ -324,3 +324,280 @@
     width: 100%;
   }
 }
+
+.employee-summary {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+.employee-summary > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: var(--space-2);
+}
+.employee-summary dd {
+  margin: 0;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.employee-warehouses {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+.employee-warehouse,
+.employee-batch {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+}
+.employee-batch {
+  background: var(--color-surface-muted);
+}
+.employee-batch-steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+.employee-batch-steps li {
+  border-left: 3px solid var(--color-border);
+  padding-left: var(--space-2);
+}
+.employee-batch-steps li.employee-current {
+  border-color: var(--color-primary);
+  font-weight: var(--weight-semibold);
+}
+.employee-batch-steps li.employee-done {
+  border-color: var(--color-success);
+}
+.employee-batch-steps span {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+.employee-product-readonly {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-md);
+}
+.employee-product-readonly p {
+  margin: 0;
+}
+.employee-allocation-field {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+}
+@media (max-width: 767px) {
+  .employee-warehouses {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .employee-warehouse,
+  .employee-batch {
+    padding: var(--space-3);
+  }
+}
+
+/* Selected shared visual treatment; actions remain independent per batch. */
+.employee-status-card {
+  border-top: 3px solid var(--color-primary);
+}
+.employee-warehouse[data-warehouse='main'] {
+  background: var(--color-success-bg);
+}
+.employee-warehouse[data-warehouse='remote'] {
+  background: #fffbeb;
+}
+.employee-batch {
+  background: var(--color-surface);
+}
+@media (min-width: 1024px) {
+  .employee-overview {
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.65fr);
+  }
+}
+
+/* C5 reserve card: native radios, explicit stock and amount, Emerald Neutral. */
+.employee-reservation {
+  width: min(720px, calc(100% - 24px));
+}
+.employee-reserve-heading {
+  display: grid;
+  gap: var(--space-1);
+}
+.employee-reserve-heading p {
+  margin: 0;
+}
+.employee-reserve-product-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+.employee-reserve-product-meta strong {
+  color: var(--color-primary);
+  font-variant-numeric: tabular-nums;
+}
+.employee-warehouse-options {
+  display: grid;
+  gap: var(--space-3);
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-width: 0;
+}
+.employee-warehouse-options legend {
+  font-weight: var(--weight-semibold);
+  margin-bottom: var(--space-2);
+}
+.employee-warehouse-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.employee-warehouse-choice {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  min-width: 0;
+  cursor: pointer;
+}
+.employee-choice-selected {
+  border-color: var(--color-primary);
+  box-shadow: inset 0 0 0 1px var(--color-primary);
+  background: var(--color-success-bg);
+}
+.employee-choice-unavailable {
+  background: var(--color-surface-muted);
+  cursor: not-allowed;
+}
+.employee-choice-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+}
+.employee-choice-heading input {
+  appearance: auto;
+  accent-color: var(--color-primary);
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.employee-choice-note {
+  font-size: var(--font-size-xs);
+  color: var(--color-warning);
+}
+.employee-choice-stock {
+  font-size: var(--font-size-sm);
+}
+.employee-reserve-total {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--color-success-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.employee-reserve-total > div {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.employee-reserve-total strong {
+  font-size: var(--font-size-xl);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.employee-reserve-actions .employee-primary {
+  flex: 1;
+}
+@media (max-width: 480px) {
+  .employee-warehouse-choice-grid,
+  .employee-reserve-total {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .employee-reserve-total {
+    padding: var(--space-3);
+  }
+}
+
+/* Keep the chosen warehouse and actions visible in narrow dialogs. */
+.employee-reserve-choice-summary {
+  color: var(--color-primary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-semibold);
+}
+@media (max-width: 480px) {
+  .employee-reservation {
+    padding: var(--space-3);
+    scroll-padding-bottom: 144px;
+  }
+  .employee-reservation .employee-editor-form {
+    gap: var(--space-2);
+  }
+  .employee-reservation .employee-product-readonly {
+    gap: var(--space-1);
+    padding: var(--space-2);
+    font-size: var(--font-size-sm);
+  }
+  .employee-reservation .employee-warehouse-options,
+  .employee-reservation .employee-warehouse-choice-grid {
+    gap: var(--space-2);
+  }
+  .employee-reservation .employee-warehouse-choice {
+    gap: var(--space-1);
+    padding: var(--space-2);
+  }
+  .employee-reservation .employee-reserve-total {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: var(--space-2);
+    gap: var(--space-2);
+  }
+  .employee-reservation .employee-reserve-total strong {
+    font-size: var(--font-size-lg);
+  }
+  .employee-reservation .employee-reserve-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    background: var(--color-surface);
+    border-top: 1px solid var(--color-border);
+    padding: var(--space-2) 0 0;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .employee-reservation .employee-reserve-actions .employee-button {
+    width: auto;
+    flex: 1 1 auto;
+  }
+}
+@media (max-width: 480px) and (max-height: 500px) {
+  .employee-reservation .employee-reserve-actions {
+    position: static;
+  }
+  .employee-reservation {
+    scroll-padding-bottom: 0;
+  }
+}

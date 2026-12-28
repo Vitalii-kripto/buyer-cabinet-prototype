@@ -1,235 +1,337 @@
 import type { ReactNode } from 'react';
-import { CheckCircle, Clock } from 'lucide-react';
+import type { Item, Product, Warehouse } from '../api';
 import { moneyText } from '../order-format';
-import type { Item } from '../types';
 import './positions.css';
-
-function PositionStatus({ status }: { status: Item['status'] }) {
-  const matched = status === 'matched';
-  const Icon = matched ? CheckCircle : Clock;
-  return (
-    <span className={`positions-status positions-status--${status}`}>
-      <Icon size={16} aria-hidden="true" focusable="false" />
-      {matched ? 'Подобрано' : 'В подборе'}
-    </span>
-  );
-}
-
-function Supplier({ item }: { item: Item }) {
-  return (
-    <div className="positions-supplier">
-      {item.supplierName === null ? (
-        <p className="positions-muted">Предложение пока не подобрано</p>
-      ) : (
-        <p>{item.supplierName}</p>
-      )}
-      {item.supplierSku !== null && (
-        <p className="positions-sku">Артикул: {item.supplierSku}</p>
-      )}
-    </div>
-  );
-}
-
-function Amount({
-  value,
-  missingLabel,
-}: {
-  value: number | null;
-  missingLabel: string;
-}) {
-  return value === null ? (
-    <span className="positions-muted">
-      <span aria-hidden="true">—</span>
-      <span className="positions-sr-only">{missingLabel}</span>
-    </span>
-  ) : (
-    <span className="positions-money">{moneyText(value)}</span>
-  );
-}
-
-function UnitPrice({ item }: { item: Item }) {
-  return (
-    <Amount
-      value={item.unitPriceKopecks}
-      missingLabel="Цена ещё не определена"
-    />
-  );
-}
-
-function LineTotal({ item }: { item: Item }) {
-  return (
-    <Amount
-      value={item.lineTotalKopecks}
-      missingLabel="Сумма ещё не определена"
-    />
-  );
-}
-
-function Shipping({ item }: { item: Item }) {
-  return item.shippingEta === null ? (
-    <span className="positions-muted">Не определён</span>
-  ) : (
-    item.shippingEta
-  );
-}
-
-type PositionsProps = {
+type Props = {
   items: readonly Item[];
   renderActions?: (item: Item) => ReactNode;
+  catalogue?: readonly Product[];
+  warehouses?: readonly Warehouse[];
 };
-
-function PositionsTable({ items, renderActions }: PositionsProps) {
+function Quantity({ item: i, employee }: { item: Item; employee: boolean }) {
+  if (!employee) {
+    return (
+      <div className="positions-quantities positions-quantities-buyer">
+        <strong className="positions-quantity-main">
+          {i.targetQuantity} {i.unit}
+        </strong>
+        {i.requestedQuantity !== i.targetQuantity && (
+          <span>
+            Запрошено: {i.requestedQuantity} {i.unit}
+          </span>
+        )}
+        {i.selectedQuantity > 0 && i.selectedQuantity !== i.targetQuantity && (
+          <span>
+            Подобрано: {i.selectedQuantity} {i.unit}
+          </span>
+        )}
+      </div>
+    );
+  }
   return (
-    <div className="positions-desktop">
-      <table className="positions-table">
-        <caption className="positions-sr-only">
-          Сопоставление товаров заявки с предложением поставщика
-        </caption>
-        <colgroup>
-          <col className="positions-col-id" />
-          <col />
-          <col />
-          <col className="positions-col-qty" />
-          <col className="positions-col-price" />
-          <col className="positions-col-total" />
-          <col className="positions-col-shipping" />
-        </colgroup>
-        <thead>
-          <tr>
-            <th scope="col">№</th>
-            <th scope="col">Ваша позиция</th>
-            <th scope="col">Предложенный товар</th>
-            <th scope="col" className="positions-number">
-              Кол-во
-            </th>
-            <th scope="col" className="positions-number">
-              Цена за ед.
-            </th>
-            <th scope="col" className="positions-number">
-              Сумма
-            </th>
-            <th scope="col">Отгрузка</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item) => (
-            <tr key={item.id} data-item-id={item.id}>
-              <th scope="row" className="positions-row-id">
-                {item.id}
-              </th>
-              <td>
-                {item.clientName}
-                {renderActions && (
-                  <div className="positions-row-actions">
-                    {renderActions(item)}
-                  </div>
-                )}
-              </td>
-              <td>
-                <Supplier item={item} />
-                <PositionStatus status={item.status} />
-              </td>
-              <td className="positions-number">
-                {item.quantity} {item.unit}
-              </td>
-              <td className="positions-number">
-                <UnitPrice item={item} />
-              </td>
-              <td className="positions-number positions-total">
-                <LineTotal item={item} />
-              </td>
-              <td>
-                <Shipping item={item} />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <dl className="positions-quantities">
+      <div>
+        <dt>Запрошено</dt>
+        <dd>
+          {i.requestedQuantity} {i.unit}
+        </dd>
+      </div>
+      <div>
+        <dt>В заявке</dt>
+        <dd>{i.targetQuantity}</dd>
+      </div>
+      <div>
+        <dt>Выбрано</dt>
+        <dd>{i.selectedQuantity}</dd>
+      </div>
+      <div>
+        <dt>В резерве</dt>
+        <dd>{i.reservedQuantity}</dd>
+      </div>
+      <div>
+        <dt>В счетах</dt>
+        <dd>{i.invoicedQuantity}</dd>
+      </div>
+      <div>
+        <dt>Оплачено</dt>
+        <dd>{i.paidQuantity}</dd>
+      </div>
+      <div>
+        <dt>Отгружено</dt>
+        <dd>{i.shippedQuantity}</dd>
+      </div>
+      <div>
+        <dt>Не выбрано</dt>
+        <dd>{i.unselectedQuantity}</dd>
+      </div>
+      <div>
+        <dt>Осталось отгрузить</dt>
+        <dd>{i.remainingQuantity}</dd>
+      </div>
+    </dl>
+  );
+}
+function Status({ item: i }: { item: Item }) {
+  return (
+    <div className="positions-status-wrap">
+      <span className={'positions-status positions-status--' + i.status}>
+        {i.status === 'matched'
+          ? 'Подобрано'
+          : i.status === 'excluded'
+            ? 'Исключено'
+            : 'В подборе'}
+      </span>
+      {i.excluded && i.status !== 'excluded' && (
+        <span className="positions-muted">Невыставленный остаток исключён</span>
+      )}
     </div>
   );
 }
-
-function PositionCards({ items, renderActions }: PositionsProps) {
+function ProductInfo({
+  item: i,
+  product: p,
+}: {
+  item: Item;
+  product?: Product;
+}) {
+  const name = p?.supplierName ?? i.supplierName,
+    sku = p?.supplierSku ?? i.supplierSku,
+    price = p?.unitPriceKopecks ?? i.unitPriceKopecks;
   return (
-    <ul className="positions-mobile" role="list">
-      {items.map((item) => (
-        <li key={item.id} data-item-id={item.id} className="positions-card">
-          <div className="positions-card-header">
-            <h3>Позиция {String(item.id).padStart(2, '0')}</h3>
-            <PositionStatus status={item.status} />
-          </div>
-          <dl className="positions-names">
-            <div>
-              <dt>Ваша позиция</dt>
-              <dd>{item.clientName}</dd>
-            </div>
-            <div>
-              <dt>Предложенный товар</dt>
-              <dd>
-                <Supplier item={item} />
-              </dd>
-            </div>
-          </dl>
-          <dl className="positions-details">
-            <div>
-              <dt>Количество</dt>
-              <dd className="positions-quantity">
-                {item.quantity} {item.unit}
-              </dd>
-            </div>
-            <div>
-              <dt>Цена за ед.</dt>
-              <dd>
-                <UnitPrice item={item} />
-              </dd>
-            </div>
-            <div>
-              <dt>Сумма</dt>
-              <dd className="positions-total">
-                <LineTotal item={item} />
-              </dd>
-            </div>
-            <div className="positions-shipping">
-              <dt>Отгрузка</dt>
-              <dd>
-                <Shipping item={item} />
-              </dd>
-            </div>
-          </dl>
-          {renderActions && (
-            <div className="positions-row-actions">{renderActions(item)}</div>
-          )}
-        </li>
-      ))}
-    </ul>
+    <div className="positions-supplier">
+      <p>{name ?? 'Предложение пока не подобрано'}</p>
+      {sku && <p className="positions-sku">Артикул: {sku}</p>}
+      {p && (
+        <p className="positions-money">
+          Цена каталога: {moneyText(p.unitPriceKopecks)} / {p.unit}
+        </p>
+      )}
+      {!p && price !== null && (
+        <p className="positions-money">
+          Цена: {moneyText(price)} / {i.unit}
+        </p>
+      )}
+      {p?.syntheticOffer && (
+        <p className="positions-muted">Предложение складского каталога</p>
+      )}
+      <Status item={i} />
+    </div>
   );
 }
-
-export default function Positions({ items, renderActions }: PositionsProps) {
-  const matched = items.filter((item) => item.status === 'matched').length;
-  const pending = items.length - matched;
+function Stock({
+  item: i,
+  warehouses,
+}: {
+  item: Item;
+  warehouses: readonly Warehouse[];
+}) {
+  return (
+    <div className="positions-stock-grid">
+      {warehouses.map((w) => {
+        const s = i.allocations.find((a) => a.warehouseId === w.id);
+        if (!s) return null;
+        return (
+          <div key={w.id} className="positions-stock" data-warehouse={w.id}>
+            <strong>{w.name}</strong>
+            <p className="positions-muted">
+              {w.leadBusinessDays} раб. дн. после оплаты
+            </p>
+            <dl className="positions-quantities">
+              <div>
+                <dt>На складе</dt>
+                <dd>{s.onHand}</dd>
+              </div>
+              <div>
+                <dt>Зарезервировано</dt>
+                <dd>{s.reserved}</dd>
+              </div>
+              <div>
+                <dt>Свободно</dt>
+                <dd>{s.available}</dd>
+              </div>
+              <div>
+                <dt>До счёта</dt>
+                <dd>{s.draft}</dd>
+              </div>
+              <div>
+                <dt>По счетам</dt>
+                <dd>{s.committed}</dd>
+              </div>
+              <div>
+                <dt>Отгружено</dt>
+                <dd>{s.shipped}</dd>
+              </div>
+            </dl>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+function Delivery({
+  item: i,
+  warehouses,
+}: {
+  item: Item;
+  warehouses: readonly Warehouse[];
+}) {
+  const selected = i.allocations.filter(
+    (a) => a.draft + a.committed + a.shipped > 0,
+  );
+  const name = (id: string) =>
+    warehouses.find((w) => w.id === id)?.name ??
+    (id === 'main' ? 'Основной склад' : 'Удалённый склад');
+  const lead = (id: string) =>
+    warehouses.find((w) => w.id === id)?.leadBusinessDays;
+  if (!selected.length) {
+    if (i.excluded) return <p className="positions-muted">Остаток исключён</p>;
+    const available = i.allocations.filter((a) => a.available > 0);
+    const remoteOnly =
+      available.length === 1 && available[0].warehouseId === 'remote';
+    return (
+      <div className="positions-delivery-groups">
+        <p className="positions-muted">
+          {remoteOnly ? 'На основном складе нет в наличии' : 'Ожидает подбора'}
+        </p>
+        {available.map((a) => (
+          <div key={a.warehouseId}>
+            <strong>{name(a.warehouseId)}</strong>
+            <p className="positions-muted">
+              Возможная поставка: {lead(a.warehouseId) ?? '—'} раб. дн. после
+              оплаты
+            </p>
+          </div>
+        ))}
+        {!available.length && (
+          <p className="positions-muted">Срок уточняется</p>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="positions-delivery-groups">
+      {selected.map((a) => (
+        <div key={a.warehouseId}>
+          <strong>{name(a.warehouseId)}</strong>
+          <p>
+            Выбрано: {a.draft + a.committed + a.shipped} {i.unit} · Отгружено:{' '}
+            {a.shipped}
+          </p>
+          <p className="positions-muted">
+            {lead(a.warehouseId) ?? '—'} раб. дн. после оплаты
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+export default function Positions({
+  items,
+  renderActions,
+  catalogue,
+  warehouses,
+}: Props) {
+  const employee = !!catalogue && !!warehouses;
+  const heading = employee ? 'Складской каталог' : 'Товарные позиции';
+  const product = (i: Item) => catalogue?.find((p) => p.id === i.id);
+  const sum = (i: Item) =>
+    i.lineTotalKopecks === null ? '—' : moneyText(i.lineTotalKopecks);
   return (
     <section className="positions-section" aria-labelledby="positions-heading">
       <div className="positions-heading">
-        <h2 id="positions-heading">Товарные позиции</h2>
+        <h2 id="positions-heading">{heading}</h2>
         <p>
-          {items.length} позиций · {matched} подобрано · {pending} в подборе
+          Позиций: {items.length} · Подобрано:{' '}
+          {items.filter((i) => i.status === 'matched').length} · В подборе:{' '}
+          {items.filter((i) => i.status === 'pending').length} · Исключено:{' '}
+          {items.filter((i) => i.status === 'excluded').length}
         </p>
       </div>
       {items.length === 0 ? (
         <p className="positions-empty">В заявке пока нет товарных позиций.</p>
       ) : (
         <>
-          {items.some(
-            (item) =>
-              item.unitPriceKopecks === null || item.lineTotalKopecks === null,
-          ) && (
-            <p className="positions-note">
-              — означает, что цена или сумма ещё не определена.
-            </p>
-          )}
-          <PositionsTable items={items} renderActions={renderActions} />
-          <PositionCards items={items} renderActions={renderActions} />
+          <div className="positions-desktop">
+            <table
+              className={
+                'positions-table positions-table-v3' +
+                (employee ? ' positions-catalogue' : '')
+              }
+            >
+              <caption className="positions-sr-only">{heading}</caption>
+              <thead>
+                <tr>
+                  <th scope="col" className="positions-col-id">
+                    №
+                  </th>
+                  <th scope="col">Товар заявки</th>
+                  <th scope="col">Предложение поставщика</th>
+                  <th scope="col">Количество</th>
+                  <th scope="col">
+                    {employee ? 'Остатки и резервы' : 'Отгрузка'}
+                  </th>
+                  <th scope="col" className="positions-col-total">
+                    Сумма выбранного
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((i) => (
+                  <tr key={i.id} data-item-id={i.id}>
+                    <th scope="row" className="positions-row-id">
+                      {i.id}
+                    </th>
+                    <td>
+                      {i.clientName}
+                      {renderActions && (
+                        <div className="positions-row-actions">
+                          {renderActions(i)}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <ProductInfo item={i} product={product(i)} />
+                    </td>
+                    <td>
+                      <Quantity item={i} employee={employee} />
+                    </td>
+                    <td>
+                      {employee ? (
+                        <Stock item={i} warehouses={warehouses!} />
+                      ) : (
+                        <Delivery item={i} warehouses={warehouses ?? []} />
+                      )}
+                    </td>
+                    <td className="positions-total">{sum(i)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <ul className="positions-mobile" role="list">
+            {items.map((i) => (
+              <li key={i.id} data-item-id={i.id} className="positions-card">
+                <div className="positions-card-header">
+                  <h3>Позиция {i.id}</h3>
+                  <Status item={i} />
+                </div>
+                <strong>{i.clientName}</strong>
+                <ProductInfo item={i} product={product(i)} />
+                <Quantity item={i} employee={employee} />
+                {employee ? (
+                  <Stock item={i} warehouses={warehouses!} />
+                ) : (
+                  <Delivery item={i} warehouses={warehouses ?? []} />
+                )}
+                <p className="positions-total">Сумма выбранного: {sum(i)}</p>
+                {renderActions && (
+                  <div className="positions-row-actions">
+                    {renderActions(i)}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
         </>
       )}
     </section>

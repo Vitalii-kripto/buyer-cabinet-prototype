@@ -31,7 +31,7 @@ PDF_SHA = "2ef1a0789df8505bd1e3615409a79b0af3f1978f07ba7931021730a383d8c7fd"
 @pytest.fixture
 def client():
     url = make_url(os.environ["DATABASE_URL"])
-    assert (url.host, url.port) == ("127.0.0.1", 55432) and url.database in ("buyer_cabinet_c4_dev1", "buyer_cabinet_test"), "Refusing to test outside isolated databases"
+    assert (url.host, url.port) == ("127.0.0.1", 55432) and url.database in ("buyer_cabinet_c4_dev1", "buyer_cabinet_test", "buyer_cabinet_c5_dev1"), "Refusing to test outside isolated databases"
     with TestClient(app) as c:
         yield c
 

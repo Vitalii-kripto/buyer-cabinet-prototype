@@ -34,6 +34,16 @@ def seed(env):
 
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command in ("c5-init", "c5-test", "c5-serve"):
+        env = local_env("buyer_cabinet_c5_dev1")
+        if command == "c5-init":
+            migrate(env)
+            seed(env)
+        elif command == "c5-test":
+            call([sys.executable, "-X", "utf8", "-m", "pytest", "-q", "tests/test_api.py", "tests/test_v2.py", "tests/test_v3.py"], env)
+        else:
+            call([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8002"], env)
+        return
     if command in ("c4-init", "c4-test", "c4-http-test", "c4-serve"):
         # C4 uses the specifically authorized isolated database and port.
         db = "buyer_cabinet_c4_dev1"
@@ -72,7 +82,7 @@ def main():
         seed(test_env)
         call([sys.executable, "-m", "pytest", "-q", *sys.argv[2:]], test_env)
     else:
-        raise SystemExit("Usage: local.py up|migrate|seed|serve|test|c4-init|c4-test|c4-http-test|c4-serve")
+        raise SystemExit("Usage: local.py up|migrate|seed|serve|test|c4-init|c4-test|c4-http-test|c4-serve|c5-init|c5-test|c5-serve")
 
 
 if __name__ == "__main__":

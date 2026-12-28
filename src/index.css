@@ -691,3 +691,147 @@ body {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* C5 warehouse and document summaries */
+.cabinet-batches {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+.cabinet-batches h3,
+.cabinet-warehouse h4 {
+  font-weight: var(--weight-semibold);
+}
+.cabinet-warehouse,
+.cabinet-batch {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.cabinet-warehouse {
+  background: var(--color-surface-muted);
+}
+.cabinet-batch {
+  background: var(--color-surface);
+}
+.cabinet-batch-details summary {
+  cursor: pointer;
+  min-height: var(--target-min);
+  padding-block: var(--space-2);
+  font-weight: var(--weight-medium);
+}
+.cabinet-batch-steps,
+.cabinet-batch-lines {
+  font-size: var(--font-size-sm);
+  padding-inline-start: var(--space-4);
+  display: grid;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+.cabinet-batch-steps [aria-current='step'] {
+  font-weight: var(--weight-semibold);
+  color: var(--color-primary);
+}
+.cabinet-amounts dd {
+  font-variant-numeric: tabular-nums;
+}
+.cabinet-history details + details {
+  border-top: 1px solid var(--color-border);
+  margin-top: var(--space-3);
+}
+
+/* C5 selected modern Emerald / Neutral direction. */
+.cabinet-header {
+  box-shadow: 0 1px 3px rgb(17 24 39 / 4%);
+}
+.cabinet-role-link {
+  background: var(--color-success-bg);
+  border-radius: var(--radius-md);
+  text-decoration: none;
+  font-weight: var(--weight-semibold);
+}
+.cabinet-heading h1 {
+  letter-spacing: -0.025em;
+}
+.cabinet-status {
+  border-top: 3px solid var(--color-primary);
+}
+.cabinet-invoice {
+  border-top: 3px solid var(--color-primary);
+}
+.cabinet-warehouse-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.cabinet-warehouse-heading svg {
+  flex: none;
+  color: var(--color-primary);
+}
+.cabinet-warehouse-amount {
+  font-size: var(--font-size-xl);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.cabinet-warehouse[data-warehouse-summary='main'] {
+  background: var(--color-success-bg);
+}
+.cabinet-warehouse[data-warehouse-summary='remote'] {
+  background: #fffbeb;
+}
+.cabinet-warehouse[data-warehouse-summary='remote']
+  .cabinet-warehouse-heading
+  svg {
+  color: var(--color-warning);
+}
+.cabinet-warehouse .cabinet-description {
+  margin-top: 0;
+}
+.cabinet-batch {
+  border-radius: var(--radius-md);
+}
+.cabinet-batches > h3 {
+  font-size: var(--font-size-lg);
+}
+@media (min-width: 1024px) {
+  .cabinet-overview,
+  .employee-overview {
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.65fr);
+  }
+  .cabinet-batches {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+  .cabinet-batches > h3,
+  .cabinet-batches > .cabinet-error {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 599px) {
+  .cabinet-role-link {
+    padding-inline: var(--space-3);
+  }
+}
+
+/* Keep enlarged status labels and values within the card. */
+.cabinet-next > div {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.cabinet-next dt,
+.cabinet-next dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cabinet-next dt {
+  display: block;
+}
+@media (max-width: 599px) {
+  .cabinet-next > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

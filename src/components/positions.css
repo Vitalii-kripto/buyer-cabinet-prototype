@@ -265,3 +265,105 @@
   min-height: var(--target-min);
   max-width: 100%;
 }
+
+.positions-table-v3 th:first-child {
+  width: 40px;
+}
+.positions-table-v3 th:nth-child(4) {
+  width: 19%;
+}
+.positions-table-v3 th:nth-child(5) {
+  width: 22%;
+}
+.positions-table-v3 th:last-child {
+  width: 12%;
+}
+.positions-catalogue th:nth-child(5) {
+  width: 30%;
+}
+.positions-quantities {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+.positions-quantities > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+}
+.positions-quantities dt {
+  color: var(--color-text-secondary);
+}
+.positions-quantities dd {
+  margin: 0;
+  font-weight: var(--weight-semibold);
+}
+.positions-stock-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.positions-stock {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  min-width: 0;
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-sm);
+}
+.positions-stock p,
+.positions-status-wrap p {
+  margin: 0;
+}
+.positions-status-wrap {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+}
+.positions-status--excluded {
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+}
+.positions-card .positions-quantities {
+  font-size: var(--font-size-sm);
+}
+@media (min-width: 1024px) and (max-width: 1250px) {
+  .positions-catalogue .positions-stock-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 390px) {
+  .positions-stock-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.positions-delivery-groups {
+  display: grid;
+  gap: var(--space-2);
+}
+.positions-delivery-groups p {
+  margin: 0;
+}
+
+.positions-table tbody tr:hover {
+  background: #f8faf9;
+}
+.positions-heading h2 {
+  letter-spacing: -0.015em;
+}
+
+/* Buyer sees order quantity, not the internal warehouse ledger. */
+.positions-quantities-buyer {
+  gap: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.positions-quantity-main {
+  color: var(--color-text);
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-semibold);
+}

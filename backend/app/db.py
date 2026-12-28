@@ -59,7 +59,7 @@ sessions = Table(
     Column("next_item_id", Integer, nullable=False, server_default="11"),
     Column("preliminary_allowed", Boolean, nullable=False, server_default="true"),
     CheckConstraint(f"stage IN ({STAGE_SQL})", name="session_stage"),
-    CheckConstraint("(workflow_version = 1 AND revision BETWEEN 0 AND 6) OR (workflow_version = 2 AND revision >= 0 AND stage <> 'offer')", name="session_revision"),
+    CheckConstraint("(workflow_version = 1 AND revision BETWEEN 0 AND 6) OR (workflow_version IN (2,3) AND revision >= 0 AND stage <> 'offer')", name="session_revision"),
     CheckConstraint("next_item_id >= 11", name="session_next_item"),
     CheckConstraint("reader_hash <> employee_hash", name="session_distinct_capabilities"),
 )
@@ -106,7 +106,7 @@ def engine():
     return db
 
 # Extend current metadata and freeze migration DDL (legacy revision untouched).
-from sqlalchemy import Boolean, LargeBinary, ForeignKeyConstraint, UniqueConstraint, text
+from sqlalchemy import Boolean, LargeBinary, ForeignKeyConstraint, UniqueConstraint, text, Date
 
 v2_items = Table(
     "v2_items", metadata,
@@ -157,3 +157,101 @@ v2_invoices = Table(
     CheckConstraint("cancelled_at IS NULL OR cancelled_at >= issued_at", name="v2_invoice_cancelled"),
 )
 Index("ix_v2_invoices_current", v2_invoices.c.session_id, unique=True, postgresql_where=v2_invoices.c.cancelled_at.is_(None))
+
+# C5 warehouse-backed workflow (v1/v2 tables and history remain intact).
+warehouses = Table(
+    "v3_warehouses", metadata,
+    Column("id", String(16), primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("lead_business_days", Integer, nullable=False),
+    CheckConstraint("(id='main' AND lead_business_days=1) OR (id='remote' AND lead_business_days=5)", name="v3_warehouse_identity"),
+)
+catalogue = Table(
+    "v3_catalogue", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("client_name", Text, nullable=False),
+    Column("requested_quantity", Integer, nullable=False),
+    Column("supplier_name", Text, nullable=False),
+    Column("supplier_sku", Text, nullable=False, unique=True),
+    Column("unit", Text, nullable=False),
+    Column("unit_price_kopecks", BigInteger, nullable=False),
+    Column("synthetic_offer", Boolean, nullable=False),
+    Column("main_seed", Integer, nullable=False),
+    Column("remote_seed", Integer, nullable=False),
+    CheckConstraint("id BETWEEN 1 AND 10 AND requested_quantity > 0 AND unit_price_kopecks > 0 AND main_seed >= 0 AND remote_seed >= 0", name="v3_catalogue_values"),
+)
+workspaces = Table(
+    "v3_workspaces", metadata,
+    Column("session_id", Uuid, ForeignKey("demo_sessions.id", ondelete="CASCADE"), primary_key=True),
+    Column("ended_at", DateTime(timezone=True)),
+)
+warehouse_items = Table(
+    "v3_order_items", metadata,
+    Column("session_id", Uuid, ForeignKey("v3_workspaces.session_id", ondelete="CASCADE"), primary_key=True),
+    Column("product_id", Integer, ForeignKey("v3_catalogue.id"), primary_key=True),
+    Column("target_quantity", Integer, nullable=False),
+    Column("excluded", Boolean, nullable=False),
+    CheckConstraint("target_quantity BETWEEN 1 AND 1000000", name="v3_target_quantity"),
+)
+stock = Table(
+    "v3_stock", metadata,
+    Column("session_id", Uuid, ForeignKey("v3_workspaces.session_id", ondelete="CASCADE"), primary_key=True),
+    Column("product_id", Integer, ForeignKey("v3_catalogue.id"), primary_key=True),
+    Column("warehouse_id", String(16), ForeignKey("v3_warehouses.id"), primary_key=True),
+    Column("on_hand", Integer, nullable=False),
+    Column("reserved", Integer, nullable=False),
+    Column("draft", Integer, nullable=False),
+    CheckConstraint("on_hand >= reserved AND reserved >= draft AND draft >= 0", name="v3_stock_nonnegative"),
+)
+batches = Table(
+    "v3_batches", metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("session_id", Uuid, ForeignKey("v3_workspaces.session_id", ondelete="CASCADE"), nullable=False),
+    Column("warehouse_id", String(16), ForeignKey("v3_warehouses.id"), nullable=False),
+    Column("number", String(80), nullable=False, unique=True),
+    Column("revision", Integer, nullable=False),
+    Column("stage", String(16), nullable=False),
+    Column("issued_at", DateTime(timezone=True), nullable=False),
+    Column("paid_at", DateTime(timezone=True)),
+    Column("preparing_at", DateTime(timezone=True)),
+    Column("shipped_at", DateTime(timezone=True)),
+    Column("cancelled_at", DateTime(timezone=True)),
+    Column("planned_date", Date),
+    Column("payer", JSONB, nullable=False),
+    Column("lines", JSONB, nullable=False),
+    Column("total_kopecks", BigInteger, nullable=False),
+    Column("pdf", LargeBinary, nullable=False),
+    Column("sha256", String(64), nullable=False),
+    UniqueConstraint("session_id", "revision", name="v3_batch_revision"),
+    CheckConstraint("stage IN ('invoiced','paid','preparing','shipped','cancelled')", name="v3_batch_stage"),
+    CheckConstraint("total_kopecks > 0 AND total_kopecks <= 9007199254740991 AND jsonb_typeof(lines)='array' AND jsonb_array_length(lines)>0", name="v3_batch_amount"),
+    CheckConstraint("(stage='invoiced' AND paid_at IS NULL AND preparing_at IS NULL AND shipped_at IS NULL AND cancelled_at IS NULL AND planned_date IS NULL) OR (stage='paid' AND paid_at IS NOT NULL AND planned_date IS NOT NULL AND preparing_at IS NULL AND shipped_at IS NULL AND cancelled_at IS NULL) OR (stage='preparing' AND paid_at IS NOT NULL AND planned_date IS NOT NULL AND preparing_at IS NOT NULL AND shipped_at IS NULL AND cancelled_at IS NULL) OR (stage='shipped' AND paid_at IS NOT NULL AND planned_date IS NOT NULL AND preparing_at IS NOT NULL AND shipped_at IS NOT NULL AND cancelled_at IS NULL) OR (stage='cancelled' AND cancelled_at IS NOT NULL AND paid_at IS NULL AND preparing_at IS NULL AND shipped_at IS NULL AND planned_date IS NULL)", name="v3_batch_lifecycle"),
+)
+Index("ix_v3_batch_active", batches.c.session_id, batches.c.warehouse_id, unique=True,
+      postgresql_where=batches.c.stage.in_(("invoiced","paid","preparing")))
+warehouse_events = Table(
+    "v3_events", metadata,
+    Column("session_id", Uuid, ForeignKey("v3_workspaces.session_id", ondelete="CASCADE"), primary_key=True),
+    Column("revision", Integer, primary_key=True),
+    Column("type", String(32), nullable=False),
+    Column("at", DateTime(timezone=True), nullable=False),
+    Column("stage", String(16), nullable=False),
+    Column("details", JSONB, nullable=False),
+    CheckConstraint("revision>=0 AND stage IN ('received','matching','invoiced','paid','preparing','shipped')", name="v3_event_identity"),
+)
+movements = Table(
+    "v3_movements", metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("session_id", Uuid, ForeignKey("v3_workspaces.session_id", ondelete="CASCADE"), nullable=False),
+    Column("product_id", Integer, ForeignKey("v3_catalogue.id"), nullable=False),
+    Column("warehouse_id", String(16), ForeignKey("v3_warehouses.id"), nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("at", DateTime(timezone=True), nullable=False),
+    Column("type", String(24), nullable=False),
+    Column("quantity", Integer, nullable=False),
+    Column("before", JSONB, nullable=False),
+    Column("after", JSONB, nullable=False),
+    Column("batch_id", Uuid),
+    CheckConstraint("quantity>0 AND revision>=0 AND type IN ('reserve','release','commit','ship','reset_release')", name="v3_movement_values"),
+)
+Index("ix_v3_movements_session", movements.c.session_id, movements.c.revision)

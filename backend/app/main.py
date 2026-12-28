@@ -157,3 +157,6 @@ def session_invoice(sessionId: str, credentials: Credentials):
 # Register additive API after shared auth and legacy route definitions.
 from .v2 import router as v2_router
 app.include_router(v2_router)
+
+from .v3 import router as v3_router
+app.include_router(v3_router)

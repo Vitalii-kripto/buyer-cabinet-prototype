@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSession } from './api';
+import { createSession, resetSession } from './api';
 import {
   openWorkspace,
   replaceWorkspace,
+  resetWorkspace,
   workspaceKey,
   readWorkspace,
   workspaceMatches,
 } from './workspace';
 
-vi.mock('./api', () => ({ createSession: vi.fn() }));
+vi.mock('./api', () => ({ createSession: vi.fn(), resetSession: vi.fn() }));
 const create = vi.mocked(createSession);
+const reset = vi.mocked(resetSession);
 const first = 'c8e98da0-228a-4e31-92bb-54d4f3cd537c';
 const second = '2b09c9e2-dd5c-40ec-b6ca-6a6e41957d99';
 function credentials(sessionId: string) {
@@ -34,6 +36,7 @@ beforeEach(() => {
   queue = Promise.resolve();
   reservations = 0;
   create.mockReset();
+  reset.mockReset();
   vi.stubGlobal('isSecureContext', true);
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => store.get(k) ?? null,
@@ -79,40 +82,49 @@ describe('shared workspace lifecycle', () => {
     await openWorkspace();
     expect(create).toHaveBeenCalledTimes(1);
   });
-  it('serializes simultaneous resets and adopts already replaced identity', async () => {
-    store.set(workspaceKey, JSON.stringify(credentials(first)));
-    const old = readWorkspace();
-    create.mockResolvedValue(created(second));
+  it('serializes simultaneous server resets and adopts replacement', async () => {
+    const old = JSON.stringify(credentials(first));
+    store.set(workspaceKey, old);
+    reset.mockResolvedValue(created(second));
     const [a, b] = await Promise.all([
-      replaceWorkspace(old.raw, 'received'),
-      replaceWorkspace(old.raw, 'received'),
+      resetWorkspace(old, 5),
+      resetWorkspace(old, 5),
     ]);
     expect(a.credentials.sessionId).toBe(second);
     expect(a.raw).toBe(b.raw);
-    expect(create).toHaveBeenCalledExactlyOnceWith('received');
-    expect(workspaceMatches(old.raw)).toBe(false);
+    expect(reset).toHaveBeenCalledExactlyOnceWith(first, 'test-employee', 5);
+    expect(create).not.toHaveBeenCalled();
+    expect(workspaceMatches(old)).toBe(false);
   });
-  it('retains old workspace on ambiguous reset failure', async () => {
+  it('does not retry ambiguous server reset even from a queued contender', async () => {
     const old = JSON.stringify(credentials(first));
     store.set(workspaceKey, old);
-    create.mockRejectedValue(new Error('lost response'));
-    await expect(replaceWorkspace(old, 'received')).rejects.toMatchObject({
-      kind: 'create',
-    });
-    expect(store.get(workspaceKey)).toBe(old);
-    expect(create).toHaveBeenCalledTimes(1);
-  });
-  it('does not retry a failed reset from another waiting contender', async () => {
-    const old = JSON.stringify(credentials(first));
-    store.set(workspaceKey, old);
-    create.mockRejectedValue(new Error('ambiguous'));
+    reset.mockRejectedValue(new Error('lost response'));
     const results = await Promise.allSettled([
-      replaceWorkspace(old, 'received'),
-      replaceWorkspace(old, 'received'),
+      resetWorkspace(old, 5),
+      resetWorkspace(old, 5),
     ]);
     expect(results.every((x) => x.status === 'rejected')).toBe(true);
-    expect(create).toHaveBeenCalledTimes(1);
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
     expect(store.get(workspaceKey)).toBe(old);
+  });
+  it('retains old capability envelope if confirmed server reset cannot store replacement', async () => {
+    const old = JSON.stringify(credentials(first));
+    store.set(workspaceKey, old);
+    reset.mockResolvedValue(created(second));
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: () => {
+        throw Error('quota');
+      },
+    });
+    await expect(resetWorkspace(old, 3)).rejects.toMatchObject({
+      kind: 'reset',
+    });
+    expect(store.get(workspaceKey)).toBe(old);
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
   });
   it('never silently overwrites malformed or expired storage', async () => {
     store.set(workspaceKey, 'malformed');

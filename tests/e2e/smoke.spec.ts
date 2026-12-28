@@ -1,551 +1,745 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Locator } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-
 const source = JSON.parse(
   readFileSync(new URL('../../src/data/order.json', import.meta.url), 'utf8'),
 ) as typeof import('../../src/data/order.json');
-const stages = [
-  'received',
-  'matching',
-  'invoiced',
-  'paid',
-  'preparing',
-  'shipped',
-] as const;
-const labels = [
-  'Заявка получена',
-  'Подбираем товары',
-  'Счёт выставлен',
-  'Оплата получена',
-  'Готовим к отгрузке',
-  'Товары отгружены',
-];
-const actions = [
-  'Начать подбор',
-  'Выставить счёт',
-  'Подтвердить оплату',
-  'Начать подготовку к отгрузке',
-  'Отметить отгрузку',
-];
-const pdfSha =
-  '2ef1a0789df8505bd1e3615409a79b0af3f1978f07ba7931021730a383d8c7fd';
-const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
-const rub = (kop: number) =>
-  norm(
-    (kop / 100).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₽',
-  );
-const button = (page: Page) =>
-  page.getByRole('button', { name: 'Скачать счёт (PDF)', exact: true });
+import type { Snapshot, Document } from '../../src/api';
 
-async function naturalCopy(page: Page) {
-  const visible = (await page.locator('body').innerText())
-    .replaceAll(source.payer.name, '')
-    .replaceAll(source.payer.address, '');
-  expect(visible).not.toMatch(
-    /учебн|демонстрац|\(демо\)|вымышлен|моделиру|прототип|сесси/iu,
-  );
-}
-async function buyer(page: Page, index: number) {
-  await expect(page.locator('#processing-heading')).toHaveText(labels[index], {
-    timeout: 10000,
-  });
-  await naturalCopy(page);
-  const summary = page.locator('.cabinet-invoice');
-  await expect(summary.locator('.cabinet-total')).toHaveText(
-    index === 0 ? 'Ещё не рассчитана' : /131\s786\s₽/,
-  );
-  await expect(summary.getByRole('progressbar')).toHaveAttribute(
-    'value',
-    index === 0 ? '0' : '9',
-  );
-  await expect(summary.locator('.cabinet-payment')).toContainText(
-    index === 0 ? 'Счёта ещё нет' : index < 3 ? 'Не оплачено' : 'Оплачено',
-  );
-  if (index >= 3) {
-    await expect(summary.locator('.cabinet-pending')).toContainText(
-      'Не включено в счёт: 1',
-    );
-    await expect(summary.locator('.cabinet-payment')).toContainText(
-      /131\s786\s₽/,
-    );
-  }
-  if (index === 5)
-    await expect(summary.locator('.cabinet-payment')).toContainText(
-      'Отгружено позиций: 9',
-    );
-  if (index === 4)
-    await expect(summary.locator('.cabinet-payment')).toContainText(
-      'Подготовка',
-    );
-  if (index === 0) await expect(button(page)).toHaveCount(0);
-  else await expect(button(page)).toBeEnabled();
-  const positions = page.getByRole('region', { name: 'Товарные позиции' });
-  await expect(positions.locator('[data-item-id]:visible')).toHaveCount(10);
-  for (const item of source.items) {
-    const text = norm(
-      await positions
-        .locator(`[data-item-id="${item.id}"]:visible`)
-        .innerText(),
-    );
-    expect(text).toContain(item.clientName);
-    expect(text).toContain(item.quantity + ' ' + item.unit);
-    if (index === 0 || item.status === 'pending') {
-      expect(text).toContain('Предложение пока не подобрано');
-      expect(text).toContain('В подборе');
-      expect(text).toContain('Не определён');
-      expect(text).not.toContain('₽');
-    } else {
-      for (const value of [
-        item.supplierName!,
-        item.supplierSku!,
-        rub(item.unitPriceKopecks!),
-        rub(item.lineTotalKopecks!),
-        item.shippingEta!,
-      ])
-        expect(text).toContain(value);
-    }
-  }
-  const payer = page.getByRole('region', { name: 'Реквизиты плательщика' });
-  for (const value of [
-    source.payer.name,
-    source.payer.inn,
-    source.payer.kpp,
-    source.payer.address,
-    source.payer.email,
-  ])
-    await expect(payer.getByText(value, { exact: true })).toBeVisible();
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= innerWidth,
+const stage = (p: Page, employee = false) =>
+  p.locator(employee ? '#employee-stage-title' : '#processing-heading');
+const button = (p: Page, name: string) =>
+  p.getByRole('button', { name, exact: true });
+const rows = (p: Page) => p.locator('[data-item-id]:visible');
+const item = (p: Page, id: number) =>
+  p.locator(`[data-item-id="${id}"]:visible`);
+const dialog = (p: Page) => p.getByRole('dialog');
+const rub = (n: number) =>
+  (n / 100)
+    .toLocaleString('ru-RU', { maximumFractionDigits: 2 })
+    .replace(/\s/g, '') + '₽';
+const total = async (p: Page, n: number) => {
+  await expect(p.locator('.cabinet-total')).toHaveText(
+    new RegExp(
+      '^' +
+        rub(n).replace(/./g, (c) =>
+          /[\d]/.test(c)
+            ? c + '\\s*'
+            : c === '₽'
+              ? '\\s*₽'
+              : c === '.'
+                ? '\\.'
+                : c,
+        ) +
+        '$',
     ),
-  ).toBe(true);
-}
-
-async function download(
-  page: Page,
-  invoice = { filename: 'invoice-demo.pdf', sha256: pdfSha },
-) {
-  await button(page).focus();
-  const [file] = await Promise.all([
-    page.waitForEvent('download'),
-    page.keyboard.press('Enter'),
-  ]);
-  expect(file.suggestedFilename()).toBe(invoice.filename);
-  expect(
-    createHash('sha256')
-      .update(await readFile((await file.path())!))
-      .digest('hex'),
-  ).toBe(invoice.sha256);
-}
-
-const key = 'buyer-cabinet-v3-workspace-v2';
-const identity = (page: Page) =>
-  page.evaluate(
-    (k) => JSON.parse(localStorage.getItem(k)!).sessionId as string,
-    key,
+    { timeout: 8000 },
   );
-const panel = (page: Page) => page.locator('.employee-panel');
-const primary = (page: Page, i: number) =>
-  panel(page).getByRole('button', { name: actions[i], exact: true });
-const reset = (page: Page) =>
-  page.getByRole('button', { name: 'Начать обработку заново', exact: true });
-async function employee(page: Page, i: number, events: number) {
-  await expect(page.locator('#employee-stage-title')).toHaveText(labels[i], {
-    timeout: 10000,
-  });
-  await expect(panel(page)).toHaveAttribute('aria-busy', 'false');
-  await expect(page.locator('.cabinet-history ol li')).toHaveCount(events);
-  await naturalCopy(page);
+};
+const downloads = (p: Page) => p.locator('.cabinet-download');
+const batch = (p: Page, id: string) => p.locator('#employee-batch-' + id);
+const identity = (p: Page) =>
+  p.evaluate(
+    () =>
+      JSON.parse(localStorage.getItem('buyer-cabinet-v3-workspace-v3') || '{}')
+        .sessionId as string | undefined,
+  );
+const confirm = async (p: Page, control: Locator, accept = true) => {
+  p.once('dialog', (d) => (accept ? d.accept() : d.dismiss()));
+  await control.click();
+};
+async function mutation(
+  p: Page,
+  control: Locator,
+  suffix: string,
+  needsConfirm = false,
+): Promise<Snapshot> {
+  if (needsConfirm) p.once('dialog', (d) => d.accept());
+  const [response] = await Promise.all([
+    p.waitForResponse(
+      (r) =>
+        r.url().endsWith(suffix) &&
+        ['POST', 'PUT'].includes(r.request().method()),
+    ),
+    control.click(),
+  ]);
+  expect(response.status()).toBe(200);
+  return (await response.json()) as Snapshot;
 }
-test('shared order, automatic sync, six stages, keyboard, exact rows and PDF', async ({
+async function shared(page: Page, employee: Page) {
+  await Promise.all([page.goto('/'), employee.goto('/#/employee')]);
+  await expect(stage(page)).toHaveText('Подбираем товары');
+  await expect(stage(employee, true)).toHaveText('Подбираем товары');
+  await expect(rows(page)).toHaveCount(10);
+  await expect(rows(employee)).toHaveCount(10);
+  await total(page, 13178600);
+  await total(employee, 13178600);
+  await expect(downloads(page)).toHaveCount(0);
+  await expect(downloads(employee)).toHaveCount(0);
+  expect(await identity(page)).toBe(await identity(employee));
+}
+async function selection(
+  p: Page,
+  id: number,
+  target: number,
+  main: number,
+  remote: number,
+) {
+  await button(p, 'Распределить позицию ' + id).click();
+  await dialog(p)
+    .getByLabel('Количество в заявке', { exact: true })
+    .fill(String(target));
+  if (main && remote) {
+    await dialog(p)
+      .getByRole('radio', { name: 'Два склада', exact: true })
+      .check();
+    await dialog(p)
+      .getByLabel('Резерв — Основной склад', { exact: true })
+      .fill(String(main));
+    await dialog(p)
+      .getByLabel('Резерв — Удалённый склад', { exact: true })
+      .fill(String(remote));
+  } else {
+    await dialog(p)
+      .getByRole('radio', {
+        name: main ? 'Основной склад' : 'Удалённый склад',
+        exact: true,
+      })
+      .check();
+    await dialog(p)
+      .getByLabel('Количество для резерва', { exact: true })
+      .fill(String(main + remote));
+  }
+  const s = await mutation(
+    p,
+    dialog(p).getByRole('button', { name: 'Зарезервировать', exact: true }),
+    '/items/' + id + '/selection',
+  );
+  await expect(dialog(p)).toBeHidden();
+  return s;
+}
+async function pdf(p: Page, d: Document) {
+  const [file] = await Promise.all([
+    p.waitForEvent('download'),
+    p
+      .locator(`[data-document-id="${d.documentId}"]`)
+      .getByRole('button', { name: /Скачать счёт/ })
+      .click(),
+  ]);
+  const bytes = await readFile((await file.path())!);
+  expect(file.suggestedFilename()).toBe(d.filename);
+  expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+  expect(createHash('sha256').update(bytes).digest('hex')).toBe(d.sha256);
+  return bytes;
+}
+async function status(p: Page, label: string) {
+  const start = Date.now();
+  await expect(stage(p)).toHaveText(label, { timeout: 8000 });
+  console.log('buyer sync ms', label, Date.now() - start);
+}
+async function layout(p: Page) {
+  expect(
+    await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+  ).toBe(true);
+  expect(await rows(p).count()).toBe(10);
+}
+test('warehouse lifecycle, exact source data and two generated PDFs', async ({
   page,
   context,
   browser,
-}, testInfo) => {
+}, info) => {
   test.setTimeout(110000);
-  const counts = { create: 0, advance: 0, preview: 0 };
-  const errors: string[] = [];
-  context.on('request', (r) => {
-    const path = new URL(r.url()).pathname;
-    if (path === '/api/v2/sessions' && r.method() === 'POST') counts.create++;
-    if (path.endsWith('/advance') && r.method() === 'POST') counts.advance++;
-    if (path.startsWith('/api/v1/')) counts.preview++;
-  });
-  page.on('pageerror', (e) => errors.push(e.message));
-  if (testInfo.project.name === 'mobile')
+  if (info.project.name === 'mobile')
     await page.setViewportSize({ width: 320, height: 700 });
   const e = await context.newPage();
-  e.on('pageerror', (x) => errors.push(x.message));
   await e.setViewportSize(page.viewportSize()!);
-  await Promise.all([page.goto('/'), e.goto('/#/employee')]);
-  await buyer(page, 1);
-  await employee(e, 1, 1);
-  expect(counts.create).toBe(1);
-  const first = await identity(page);
-  expect(await identity(e)).toBe(first);
+  const errors: string[] = [];
+  page.on('pageerror', (x) => errors.push(x.name));
+  e.on('pageerror', (x) => errors.push(x.name));
+  let creates = 0,
+    legacy = 0;
+  context.on('request', (r) => {
+    const path = new URL(r.url()).pathname;
+    if (path === '/api/v3/sessions' && r.method() === 'POST') creates++;
+    if (/^\/api\/v[12]\//.test(path)) legacy++;
+  });
+  await shared(page, e);
+  expect(creates).toBe(1);
   expect(
-    await page.evaluate(
-      (k) => Object.keys(JSON.parse(localStorage.getItem(k)!)).sort(),
-      key,
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue('--color-primary')
+        .trim(),
     ),
-  ).toEqual(['employeeToken', 'expiresAt', 'readerToken', 'sessionId']);
-  await expect(page.getByLabel('Выберите этап')).toHaveCount(0);
-  await expect(
-    e.getByRole('button', { name: 'Создать учебную сессию' }),
-  ).toHaveCount(0);
-  await download(page);
+  ).toBe('#047857');
+  for (const p of [page, e]) {
+    for (const line of source.items) {
+      await expect(item(p, line.id)).toContainText(line.clientName);
+      await expect(item(p, line.id)).toContainText(String(line.quantity));
+      if (line.supplierName)
+        await expect(item(p, line.id)).toContainText(line.supplierName);
+      if (line.supplierSku)
+        await expect(item(p, line.id)).toContainText(line.supplierSku);
+    }
+    for (const value of [
+      source.payer.name,
+      source.payer.inn,
+      source.payer.kpp,
+      source.payer.address,
+      source.payer.email,
+    ])
+      await expect(
+        p
+          .getByRole('region', { name: 'Реквизиты плательщика' })
+          .getByText(value, { exact: true }),
+      ).toBeVisible();
+  }
+  await expect(page.getByText('На складе', { exact: true })).toHaveCount(0);
+  await expect(button(page, 'Распределить позицию 1')).toHaveCount(0);
+  await expect(item(page, 10)).toContainText('Предложение пока не подобрано');
+  await expect(item(page, 10)).toContainText(
+    'На основном складе нет в наличии',
+  );
+  await expect(item(page, 10)).toContainText('Удалённый склад');
+  await expect(item(page, 10)).toContainText('5 раб. дн. после оплаты');
+  await expect(item(e, 10).locator('[data-warehouse="main"]')).toContainText(
+    'Свободно',
+  );
   await Promise.all([page.reload(), e.reload()]);
-  await buyer(page, 1);
-  await employee(e, 1, 1);
-  expect(counts.create).toBe(1);
-  expect(await identity(page)).toBe(first);
-  const [linked] = await Promise.all([
-    context.waitForEvent('page'),
-    page
-      .getByRole('link', { name: 'Кабинет сотрудника (новая вкладка)' })
-      .click(),
-  ]);
-  await employee(linked, 1, 1);
-  expect(await identity(linked)).toBe(first);
-  expect(counts.create).toBe(1);
-  await linked.close();
+  await expect(stage(page)).toHaveText('Подбираем товары');
+  await expect(stage(e, true)).toHaveText('Подбираем товары');
+  expect(creates).toBe(1);
   const isolated = await browser.newContext();
   try {
     const other = await isolated.newPage();
     await other.goto('http://127.0.0.1:4173/');
-    await buyer(other, 1);
-    expect(await identity(other)).not.toBe(first);
-    e.once('dialog', (d) => d.dismiss());
-    await reset(e).click();
-    expect(counts.create).toBe(1);
-    e.once('dialog', (d) => d.accept());
-    await reset(e).click();
-    await employee(e, 0, 1);
-    await buyer(page, 0);
-    expect(counts.create).toBe(2);
-    expect(await identity(page)).not.toBe(first);
-    expect(await identity(e)).toBe(await identity(page));
-    await primary(e, 0).focus();
-    const delays: number[] = [];
-    let issued = { filename: '', sha256: '' };
-    for (let i = 0; i < 5; i++) {
-      if ([1, 2, 4].includes(i)) e.once('dialog', (d) => d.accept());
-      await expect(primary(e, i)).toBeFocused();
-      expect(await page.evaluate(() => document.visibilityState)).toBe(
-        'visible',
-      );
-      const [response] = await Promise.all([
-        e.waitForResponse(
-          (r) =>
-            r.url().endsWith('/advance') && r.request().method() === 'POST',
-        ),
-        e.keyboard.press('Enter'),
-      ]);
-      expect(response.status()).toBe(200);
-      const saved = await response.json();
-      if (saved.invoice.status === 'issued') issued = saved.invoice;
-      expect(saved.stage).toBe(stages[i + 1]);
-      expect(saved.revision).toBe(i + 1);
-      expect(saved.history.map((x: { stage: string }) => x.stage)).toEqual(
-        stages.slice(0, i + 2),
-      );
-      const start = Date.now();
-      await expect(page.locator('#processing-heading')).toHaveText(
-        labels[i + 1],
-        { timeout: 8000 },
-      );
-      delays.push(Date.now() - start);
-      await employee(e, i + 1, i + 2);
-      const next =
-        i < 4
-          ? primary(e, i + 1)
-          : panel(e).getByRole('heading', {
-              name: 'Обработка позиций счёта завершена',
-              exact: true,
-            });
-      await expect(next).toBeFocused();
-      expect(await next.evaluate((el) => el.matches(':focus-visible'))).toBe(
-        true,
-      );
-      await e.keyboard.press('Tab');
-      await expect(next).not.toBeFocused();
-      if (i < 4) {
-        await e.keyboard.press('Shift+Tab');
-        await expect(next).toBeFocused();
-      }
-      await buyer(page, i + 1);
-      await expect(page.locator('.cabinet-last-change time')).toHaveAttribute(
-        'datetime',
-        saved.history.at(-1).at,
-      );
-      expect(counts.advance).toBe(i + 1);
-    }
-    console.log(
-      'buyer sync delays ms',
-      testInfo.project.name,
-      JSON.stringify(delays),
-    );
-    await expect(panel(e).locator('.employee-next button:enabled')).toHaveCount(
-      0,
-    );
-    await expect(panel(e).locator('.employee-terminal')).toContainText(
-      '9 из 10',
-    );
-    await page.reload();
-    await buyer(page, 5);
-    await download(page, issued);
-    await other.reload();
-    await buyer(other, 1);
-    expect(counts.create).toBe(2);
-    expect(counts.preview).toBe(0);
-    expect(errors).toEqual([]);
+    await expect(stage(other)).toHaveText('Подбираем товары');
+    expect(await identity(other)).not.toBe(await identity(page));
+    await total(other, 13178600);
   } finally {
     await isolated.close();
   }
+  let s = await mutation(
+    e,
+    button(e, 'Выставить счёт — Основной склад'),
+    '/invoices',
+    true,
+  );
+  const main = s.documents[0];
+  expect(main.warehouseId).toBe('main');
+  expect(main.lines.length).toBe(9);
+  expect(main.totalKopecks).toBe(13178600);
+  expect(s.view.reservedQuantity).toBe(102);
+  for (const l of main.lines) {
+    const original = source.items[l.id - 1];
+    expect(l.quantity).toBe(original.quantity);
+    expect(l.unitPriceKopecks).toBe(original.unitPriceKopecks);
+    expect(l.lineTotalKopecks).toBe(l.quantity * l.unitPriceKopecks);
+    expect(l.leadBusinessDays).toBe(1);
+  }
+  await status(page, 'Счёт выставлен');
+  expect(await pdf(page, main)).toEqual(await pdf(e, main));
+  const move = async (d: Document, label: string, ask = false) =>
+    mutation(
+      e,
+      batch(e, d.documentId).getByRole('button', { name: label, exact: true }),
+      '/invoices/' + d.documentId + '/action',
+      ask,
+    );
+  s = await move(main, 'Подтвердить оплату', true);
+  expect(s.documents[0].plannedDate).not.toBeNull();
+  await status(page, 'Оплата получена');
+  s = await move(main, 'Начать подготовку к отгрузке');
+  await status(page, 'Готовим к отгрузке');
+  s = await move(main, 'Отметить отгрузку', true);
+  expect(s.view.partial).toBe(true);
+  expect(s.view.fulfilledPositions).toBe(9);
+  expect(s.view.shippedQuantity).toBe(102);
+  expect(s.view.items[0].allocations[0]).toMatchObject({
+    onHand: 52,
+    reserved: 0,
+    available: 52,
+    shipped: 8,
+  });
+  await status(page, 'Частично отгружено: 9 из 10');
+  s = await selection(e, 10, 4, 0, 4);
+  expect(s.view.items[9].allocations[1]).toMatchObject({
+    onHand: 30,
+    reserved: 4,
+    available: 26,
+    draft: 4,
+  });
+  await total(page, 13678600);
+  s = await mutation(
+    e,
+    button(e, 'Выставить счёт — Удалённый склад'),
+    '/invoices',
+    true,
+  );
+  const remote = s.documents.find((d) => d.warehouseId === 'remote')!;
+  expect(remote.totalKopecks).toBe(500000);
+  expect(remote.lines[0]).toMatchObject({
+    id: 10,
+    quantity: 4,
+    unitPriceKopecks: 125000,
+    lineTotalKopecks: 500000,
+    leadBusinessDays: 5,
+  });
+  expect(
+    s.documents.find((d) => d.documentId === main.documentId)?.sha256,
+  ).toBe(main.sha256);
+  await expect(downloads(page)).toHaveCount(2, { timeout: 8000 });
+  expect(await pdf(page, remote)).toEqual(await pdf(e, remote));
+  s = await move(remote, 'Подтвердить оплату', true);
+  expect(
+    s.documents.find((d) => d.documentId === remote.documentId)?.plannedDate,
+  ).not.toBeNull();
+  s = await move(remote, 'Начать подготовку к отгрузке');
+  s = await move(remote, 'Отметить отгрузку', true);
+  expect(s.view).toMatchObject({
+    complete: true,
+    partial: false,
+    fulfilledPositions: 10,
+    shippedQuantity: 106,
+    shippedKopecks: 13678600,
+    reservedQuantity: 0,
+  });
+  expect(s.view.items[9].allocations[1]).toMatchObject({
+    onHand: 26,
+    available: 26,
+    reserved: 0,
+    shipped: 4,
+  });
+  await status(page, 'Товары отгружены');
+  await total(page, 13678600);
+  await page.reload();
+  await status(page, 'Товары отгружены');
+  await expect(downloads(page)).toHaveCount(2);
+  for (const w of [320, 390, 768, 1024, 1440]) {
+    for (const p of [page, e]) {
+      await p.setViewportSize({ width: w, height: 900 });
+      await layout(p);
+    }
+  }
+  expect(legacy).toBe(0);
+  expect(errors).toEqual([]);
 });
-test('responsive buyer and explicit outage recovery without fallback', async ({
+test('reserve split, release, validation, cancellation and server reset', async ({
   page,
+  context,
 }) => {
-  test.setTimeout(60000);
+  test.setTimeout(65000);
+  const e = await context.newPage();
+  await e.setViewportSize(page.viewportSize()!);
+  await shared(page, e);
+  let s = await selection(e, 1, 8, 5, 3);
+  expect(s.view.selectedKopecks).toBe(13178600);
+  expect(s.view.items[0].allocations[0]).toMatchObject({
+    reserved: 5,
+    available: 55,
+  });
+  expect(s.view.items[0].allocations[1]).toMatchObject({
+    reserved: 3,
+    available: 22,
+  });
+  const revision = s.revision;
+  s = await selection(e, 1, 8, 5, 3);
+  expect(s.revision).toBe(revision);
+  await button(e, 'Распределить позицию 10').click();
+  await expect(
+    dialog(e).getByRole('radio', { name: 'Основной склад', exact: true }),
+  ).toBeDisabled();
+  await expect(
+    dialog(e).getByRole('radio', { name: 'Удалённый склад', exact: true }),
+  ).toBeChecked();
+  await dialog(e).getByLabel('Количество в заявке', { exact: true }).fill('40');
+  await dialog(e)
+    .getByLabel('Количество для резерва', { exact: true })
+    .fill('31');
+  await dialog(e)
+    .getByRole('button', { name: 'Зарезервировать', exact: true })
+    .click();
+  await expect(dialog(e).getByRole('alert')).toBeVisible();
+  await dialog(e).getByRole('button', { name: 'Отмена', exact: true }).click();
+  await button(e, 'Распределить позицию 1').click();
+  await button(e, 'Снять резерв').click();
+  s = await mutation(
+    e,
+    dialog(e).getByRole('button', {
+      name: 'Подтвердить снятие резерва',
+      exact: true,
+    }),
+    '/items/1/selection',
+  );
+  await expect(dialog(e)).toBeHidden();
+  expect(s.view.items[0].reservedQuantity).toBe(0);
+  expect(s.view.items[0].allocations[0].available).toBe(60);
+  s = await selection(e, 1, 8, 8, 0);
+  expect(s.view.reservedQuantity).toBe(102);
+  s = await mutation(
+    e,
+    button(e, 'Выставить счёт — Основной склад'),
+    '/invoices',
+    true,
+  );
+  const d = s.documents[0];
+  s = await mutation(
+    e,
+    batch(e, d.documentId).getByRole('button', {
+      name: 'Отозвать счёт',
+      exact: true,
+    }),
+    '/invoices/' + d.documentId + '/action',
+    true,
+  );
+  expect(s.view.reservedQuantity).toBe(0);
+  expect(s.documents[0].stage).toBe('cancelled');
+  await expect(downloads(page)).toHaveCount(0, { timeout: 8000 });
+  s = await selection(e, 1, 8, 8, 0);
+  expect(s.view.reservedQuantity).toBe(8);
+  const old = await identity(e);
+  e.once('dialog', (d) => d.accept());
+  const [r] = await Promise.all([
+    e.waitForResponse(
+      (r) => r.url().endsWith('/reset') && r.request().method() === 'POST',
+    ),
+    button(e, 'Начать обработку заново').click(),
+  ]);
+  expect(r.status()).toBe(201);
+  const fresh = (await r.json()).snapshot as Snapshot;
+  expect(fresh.view.reservedQuantity).toBe(0);
+  expect(fresh.documents.length).toBe(0);
+  await status(page, 'Заявка получена');
+  await expect(stage(e, true)).toHaveText('Заявка получена');
+  expect(await identity(e)).not.toBe(old);
+  expect(await identity(page)).toBe(await identity(e));
+  s = await mutation(e, button(e, 'Начать подбор'), '/start');
+  expect(s.view.reservedQuantity).toBe(102);
+  await status(page, 'Подбираем товары');
+  await total(page, 13178600);
+});
+test('outage recovery and malformed workspace', async ({ page }) => {
+  test.setTimeout(45000);
   let writes = 0;
   page.on('request', (r) => {
     if (r.method() === 'POST' && r.url().endsWith('/sessions')) writes++;
   });
-  const unavailable = (route: import('@playwright/test').Route) =>
-    route.fulfill({
+  const fail = (r: import('@playwright/test').Route) =>
+    r.fulfill({
       status: 503,
       contentType: 'application/json',
-      body: JSON.stringify({
-        detail: { code: 'DATABASE_UNAVAILABLE', message: 'Недоступно' },
-      }),
+      body: '{"detail":{"code":"DATABASE_UNAVAILABLE"}}',
     });
-  await page.route('**/api/v2/sessions', unavailable);
+  await page.route('**/api/v3/sessions', fail);
   await page.goto('/');
   await expect(page.getByRole('alert')).toBeVisible();
-  await expect(page.locator('[data-item-id]:visible')).toHaveCount(0);
-  await expect(button(page)).toHaveCount(0);
+  await expect(rows(page)).toHaveCount(0);
   expect(writes).toBe(1);
-  await page.unroute('**/api/v2/sessions', unavailable);
-  await page.getByRole('button', { name: 'Повторить', exact: true }).click();
-  await buyer(page, 1);
+  await page.unroute('**/api/v3/sessions', fail);
+  await button(page, 'Повторить').click();
+  await expect(stage(page)).toHaveText('Подбираем товары');
   expect(writes).toBe(2);
-  for (const width of [1440, 1024, 768, 390, 320]) {
-    await page.setViewportSize({ width, height: 900 });
-    await buyer(page, 1);
-    const table = page.getByRole('table', {
-      name: 'Сопоставление товаров заявки с предложением поставщика',
-    });
-    if (width >= 1024) await expect(table).toBeVisible();
-    else await expect(table).toHaveCount(0);
-  }
-  const routePattern = '**/api/v2/sessions/*';
-  await page.route(routePattern, unavailable);
+  await page.route('**/api/v3/sessions/*', fail);
   await expect(page.getByRole('alert')).toContainText(
     'Показаны последние полученные данные',
     { timeout: 10000 },
   );
-  await expect(button(page)).toBeDisabled();
-  await expect(page.locator('[data-item-id]:visible')).toHaveCount(10);
-  await page.unroute(routePattern, unavailable);
-  await page.getByRole('button', { name: 'Повторить', exact: true }).click();
-  await buyer(page, 1);
+  await expect(rows(page)).toHaveCount(10);
+  await page.unroute('**/api/v3/sessions/*', fail);
+  await button(page, 'Повторить').click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.evaluate(() =>
+    localStorage.setItem('buyer-cabinet-v3-workspace-v3', 'invalid'),
+  );
+  await page.reload();
+  await expect(page.getByRole('alert')).toBeVisible();
   expect(writes).toBe(2);
+  await button(page, 'Открыть заявку заново').click();
+  await expect(stage(page)).toHaveText('Подбираем товары');
+  expect(writes).toBe(3);
 });
-test('competing reset creates one record and failed reset preserves identity', async ({
+test('stale selection draft and concurrent reset', async ({
   page,
   context,
 }) => {
-  test.setTimeout(60000);
-  let creates = 0;
+  test.setTimeout(45000);
+  const e = await context.newPage(),
+    e2 = await context.newPage();
+  await shared(page, e);
+  await e2.goto('/#/employee');
+  await expect(stage(e2, true)).toHaveText('Подбираем товары');
+  await button(e, 'Распределить позицию 1').click();
+  await dialog(e)
+    .getByLabel('Количество для резерва', { exact: true })
+    .fill('7');
+  await selection(e2, 2, 32, 31, 0);
+  await dialog(e)
+    .getByRole('button', { name: 'Зарезервировать', exact: true })
+    .click();
+  await expect(dialog(e).getByRole('alert').first()).toBeVisible();
+  await expect(
+    dialog(e).getByLabel('Количество для резерва', { exact: true }),
+  ).toHaveValue('7');
+  await expect(
+    dialog(e).getByRole('button', { name: 'Зарезервировать', exact: true }),
+  ).toBeDisabled();
+  await dialog(e).getByRole('button', { name: 'Отмена', exact: true }).click();
+  await button(e, 'Обновить данные').click();
+  await expect(button(e, 'Начать обработку заново')).toBeEnabled();
+  let resets = 0;
   context.on('request', (r) => {
-    if (r.method() === 'POST' && r.url().endsWith('/sessions')) creates++;
+    if (r.method() === 'POST' && r.url().endsWith('/reset')) resets++;
   });
-  const e = await context.newPage();
-  await Promise.all([page.goto('/#/employee'), e.goto('/#/employee')]);
-  await employee(page, 1, 1);
-  await employee(e, 1, 1);
-  expect(creates).toBe(1);
-  const before = await identity(page);
-  await context.route('**/api/v2/sessions', (r) =>
-    r.fulfill({
-      status: 503,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        detail: { code: 'DATABASE_UNAVAILABLE', message: 'Недоступно' },
-      }),
-    }),
-  );
-  page.once('dialog', (d) => d.accept());
-  await reset(page).click();
-  await expect(page.getByRole('alert')).toContainText(
-    'Предыдущая заявка сохранена',
-  );
-  expect(await identity(page)).toBe(before);
-  expect(await identity(e)).toBe(before);
-  expect(creates).toBe(2);
-  await context.unroute('**/api/v2/sessions');
   let release!: () => void, entered!: () => void;
   const gate = new Promise<void>((r) => (release = r)),
     started = new Promise<void>((r) => (entered = r));
-  await context.route('**/api/v2/sessions', async (r) => {
+  await context.route('**/api/v3/sessions/*/reset', async (r) => {
     const response = await r.fetch();
     entered();
     await gate;
     await r.fulfill({ response });
   });
   try {
-    page.once('dialog', (d) => d.accept());
-    await reset(page).click();
+    await confirm(e, button(e, 'Начать обработку заново'));
     await started;
-    e.once('dialog', (d) => d.accept());
-    await reset(e).click();
+    await confirm(e2, button(e2, 'Начать обработку заново'));
   } finally {
     release();
   }
-  await employee(page, 0, 1);
-  await employee(e, 0, 1);
-  expect(creates).toBe(3);
-  expect(await identity(page)).toBe(await identity(e));
-  expect(await identity(page)).not.toBe(before);
-  await context.unroute('**/api/v2/sessions');
-});
-test('malformed workspace requires explicit reopening, no implicit overwrite', async ({
-  page,
-}) => {
-  let creates = 0;
-  page.on('request', (r) => {
-    if (r.method() === 'POST' && r.url().endsWith('/sessions')) creates++;
-  });
-  await page.addInitScript((k) => {
-    if (location.origin === 'http://127.0.0.1:4173' && !localStorage.getItem(k))
-      localStorage.setItem(k, 'invalid');
-  }, key);
-  await page.goto('/');
-  await expect(page.getByRole('alert')).toBeVisible();
-  await expect(button(page)).toHaveCount(0);
-  expect(creates).toBe(0);
-  await page
-    .getByRole('button', { name: 'Открыть заявку заново', exact: true })
-    .click();
-  await buyer(page, 1);
-  expect(creates).toBe(1);
+  await expect(stage(e, true)).toHaveText('Заявка получена');
+  await expect(stage(e2, true)).toHaveText('Заявка получена');
+  await status(page, 'Заявка получена');
+  expect(resets).toBe(1);
+  expect(await identity(e2)).toBe(await identity(e));
 });
 
-test('employee changes quantity and price, adds and removes goods, issues and reissues PDF', async ({
+test('buyer quantity stays concise and shows actual quantity differences', async ({
   page,
   context,
-}, testInfo) => {
-  test.setTimeout(120000);
+}) => {
+  test.setTimeout(45000);
   const e = await context.newPage();
-  if (testInfo.project.name === 'mobile') {
+  await e.setViewportSize(page.viewportSize()!);
+  await shared(page, e);
+  const qty = (p: Page, id: number) =>
+    item(p, id).locator('.positions-quantities').first();
+  await expect(qty(page, 1)).toHaveText('8 шт.');
+  await expect(qty(page, 10)).toHaveText('4 шт.');
+  await expect(qty(e, 1).locator('dt')).toHaveCount(9);
+  await selection(e, 1, 10, 6, 0);
+  await expect(qty(page, 1)).toContainText('10 шт.', { timeout: 8000 });
+  await expect(qty(page, 1)).toContainText('Запрошено: 8 шт.');
+  await expect(qty(page, 1)).toContainText('Подобрано: 6 шт.');
+  await expect(qty(page, 1)).not.toContainText('В резерве');
+  await expect(qty(page, 1)).not.toContainText('Оплачено');
+  await expect(qty(e, 1)).toContainText('В резерве');
+  await selection(e, 1, 8, 8, 0);
+  await expect(qty(page, 1)).toHaveText('8 шт.', { timeout: 8000 });
+});
+
+test('download remains correct when attachment requests are intercepted', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(45000);
+  const e = await context.newPage();
+  await e.setViewportSize(page.viewportSize()!);
+  await shared(page, e);
+  const s = await mutation(
+    e,
+    button(e, 'Выставить счёт — Основной склад'),
+    '/invoices',
+    true,
+  );
+  const d = s.documents[0];
+  await expect(downloads(page)).toHaveCount(1, { timeout: 8000 });
+  let intercepted = 0,
+    transported = 0;
+  await page.route(
+    new RegExp('/invoices/' + d.documentId + '(?:\\?.*)?$'),
+    async (route) => {
+      const response = await route.fetch();
+      const headers = response.headers();
+      if (
+        headers['content-type']?.startsWith('application/pdf') ||
+        headers['content-disposition']
+      ) {
+        intercepted++;
+        await route.abort('failed');
+        return;
+      }
+      transported++;
+      await route.fulfill({ response });
+    },
+  );
+  const result = await Promise.allSettled([pdf(page, d)]);
+  expect(intercepted).toBe(0);
+  expect(transported).toBe(1);
+  expect(result[0].status).toBe('fulfilled');
+  await expect(page.locator('.cabinet-invoice [role="alert"]')).toHaveCount(0);
+  await expect(downloads(page)).toBeEnabled();
+});
+
+test('received request reserves directly from chosen warehouse', async ({
+  page,
+  context,
+}, info) => {
+  test.setTimeout(45000);
+  if (info.project.name === 'mobile')
     await page.setViewportSize({ width: 320, height: 700 });
-    await e.setViewportSize({ width: 320, height: 700 });
-  }
-  const errors: string[] = [];
-  page.on('pageerror', (x) => errors.push(x.name));
-  e.on('pageerror', (x) => errors.push(x.name));
-  const btn = (name: string) => e.getByRole('button', { name, exact: true });
-  const dialog = e.getByRole('dialog');
-  const save = async () => {
-    await dialog
-      .getByRole('button', { name: 'Сохранить', exact: true })
-      .click();
-    await expect(dialog).toBeHidden();
-  };
-  const total = async (p: Page, kop: number) =>
-    await expect(p.locator('.cabinet-total')).toHaveText(rub(kop), {
-      timeout: 8000,
-    });
-  const rows = (p: Page) => p.locator('[data-item-id]:visible');
-  await Promise.all([page.goto('/'), e.goto('/#/employee')]);
-  await buyer(page, 1);
-  await employee(e, 1, 1);
-  await expect(rows(e)).toHaveCount(10);
-  await download(e);
-  await btn('Редактировать позицию 1').click();
-  await dialog.getByLabel('Количество', { exact: true }).fill('9');
-  await dialog.getByLabel('Цена за единицу, ₽').fill('2039');
-  await save();
-  await total(e, 13383300);
-  await total(page, 13383300);
-  await expect(button(page)).toHaveCount(0);
-  await expect(button(e)).toHaveCount(0);
-  await btn('Добавить товар').click();
-  await dialog.getByLabel('Наименование товара').fill('Муфта контрольная');
-  await dialog.getByLabel('Количество', { exact: true }).fill('2');
-  await dialog.getByLabel('Единица измерения').fill('шт');
-  await save();
-  await expect(rows(e)).toHaveCount(11);
-  await expect(rows(page)).toHaveCount(11, { timeout: 8000 });
-  const added = rows(e).filter({ hasText: 'Муфта контрольная' });
-  const id = await added.getAttribute('data-item-id');
-  expect(id).not.toBeNull();
-  await btn('Редактировать позицию ' + id).click();
-  await dialog.getByLabel('Предложение подобрано').check();
-  await dialog.getByLabel('Товар поставщика').fill('Муфта поставщика');
-  await dialog.getByLabel('Артикул').fill('C4-CHECK');
-  await dialog.getByLabel('Цена за единицу, ₽').fill('125,50');
-  await save();
-  await total(page, 13408400);
-  await btn('Редактировать позицию ' + id).click();
-  await dialog.getByLabel('Предложение подобрано').uncheck();
-  await save();
-  await total(page, 13383300);
-  await btn('Удалить позицию ' + id).click();
-  await dialog
-    .getByRole('button', { name: 'Удалить позицию', exact: true })
-    .click();
-  await expect(dialog).toBeHidden();
-  await expect(rows(page)).toHaveCount(10, { timeout: 8000 });
-  async function act(name: string, suffix: string) {
-    e.once('dialog', (d) => d.accept());
-    const [r] = await Promise.all([
-      e.waitForResponse(
-        (x) => x.url().endsWith(suffix) && x.request().method() === 'POST',
+  const e = await context.newPage();
+  await e.setViewportSize(page.viewportSize()!);
+  await shared(page, e);
+  e.once('dialog', (d) => d.accept());
+  const [r] = await Promise.all([
+    e.waitForResponse(
+      (r) => r.url().endsWith('/reset') && r.request().method() === 'POST',
+    ),
+    button(e, 'Начать обработку заново').click(),
+  ]);
+  expect(r.status()).toBe(201);
+  await expect(stage(e, true)).toHaveText('Заявка получена');
+  await status(page, 'Заявка получена');
+  let starts = 0,
+    selections = 0;
+  e.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith('/start')) starts++;
+    if (r.method() === 'PUT' && r.url().endsWith('/selection')) selections++;
+  });
+  await button(e, 'Распределить позицию 10').click();
+  await expect(
+    dialog(e).getByRole('heading', { name: 'Резервирование товара' }),
+  ).toBeVisible();
+  await expect(dialog(e).getByRole('checkbox')).toHaveCount(0);
+  await expect(
+    dialog(e).getByRole('radio', { name: 'Основной склад', exact: true }),
+  ).toBeDisabled();
+  await expect(
+    dialog(e).getByRole('radio', { name: 'Удалённый склад', exact: true }),
+  ).toBeChecked();
+  await expect(
+    dialog(e).getByLabel('Количество для резерва', { exact: true }),
+  ).toHaveValue('4');
+  await expect(dialog(e)).toContainText('5 раб. дн. после оплаты');
+  await expect(dialog(e).locator('.employee-reserve-total')).toContainText(
+    /5\s*000\s*₽/,
+  );
+  expect(
+    await dialog(e).evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  let s = await mutation(
+    e,
+    dialog(e).getByRole('button', { name: 'Зарезервировать', exact: true }),
+    '/items/10/selection',
+  );
+  await expect(dialog(e)).toBeHidden();
+  expect(s.revision).toBe(1);
+  expect(s.stage).toBe('matching');
+  expect(s.view).toMatchObject({
+    matched: 1,
+    pending: 9,
+    reservedQuantity: 4,
+    selectedKopecks: 500000,
+  });
+  expect(s.view.items[9].allocations[1]).toMatchObject({
+    onHand: 30,
+    reserved: 4,
+    available: 26,
+  });
+  expect(s.view.items.slice(0, 9).every((i) => i.reservedQuantity === 0)).toBe(
+    true,
+  );
+  expect(starts).toBe(0);
+  expect(selections).toBe(1);
+  await status(page, 'Подбираем товары');
+  await total(page, 500000);
+  s = await selection(e, 1, 8, 0, 8);
+  expect(s.view.items[0].allocations[1]).toMatchObject({
+    reserved: 8,
+    available: 17,
+  });
+  expect(s.view.reservedQuantity).toBe(12);
+  await total(page, 2130400);
+  s = await selection(e, 1, 8, 8, 0);
+  expect(s.view.items[0].allocations[1]).toMatchObject({
+    reserved: 0,
+    available: 25,
+  });
+  expect(s.view.items[0].allocations[0]).toMatchObject({
+    reserved: 8,
+    available: 52,
+  });
+  expect(s.view.reservedQuantity).toBe(12);
+  await e.reload();
+  await expect(stage(e, true)).toHaveText('Подбираем товары');
+  await button(e, 'Распределить позицию 1').click();
+  await expect(
+    dialog(e).getByRole('radio', { name: 'Основной склад', exact: true }),
+  ).toBeChecked();
+  await expect(
+    dialog(e).getByLabel('Количество для резерва', { exact: true }),
+  ).toHaveValue('8');
+  await dialog(e).getByRole('button', { name: 'Отмена', exact: true }).click();
+  expect(starts).toBe(0);
+});
+
+test('role title follows direct navigation and history', async ({
+  page,
+  context,
+}) => {
+  await page.goto('/');
+  await expect(page.locator('#processing-heading')).toBeVisible();
+  await expect(page).toHaveTitle('Кабинет покупателя');
+  const e = await context.newPage();
+  await e.goto('/#/employee');
+  await expect(e.locator('#employee-stage-title')).toBeVisible();
+  await expect(e).toHaveTitle('Кабинет сотрудника');
+  await page.goto('/#/employee');
+  await expect(page).toHaveTitle('Кабинет сотрудника');
+  await page.goBack();
+  await expect(page).toHaveTitle('Кабинет покупателя');
+  await page.goForward();
+  await expect(page).toHaveTitle('Кабинет сотрудника');
+});
+test('status text at 200 percent and compact mobile reservation actions', async ({
+  page,
+  context,
+}) => {
+  const e = await context.newPage();
+  await shared(page, e);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addStyleTag({ content: 'html{font-size:32px!important}' });
+  expect(
+    await page
+      .locator('.cabinet-next')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  ).toBe(true);
+  expect(
+    await page
+      .locator('.cabinet-next dd')
+      .evaluateAll((els) =>
+        els.every((el) => el.scrollWidth <= el.clientWidth + 1),
       ),
-      btn(name).click(),
-    ]);
-    expect(r.status()).toBe(200);
-    return await r.json();
-  }
-  const first = await act('Выставить счёт', '/advance');
-  expect(first.invoice.totalKopecks).toBe(13383300);
-  await expect(page.locator('#processing-heading')).toHaveText(labels[2], {
-    timeout: 8000,
-  });
-  await download(e, first.invoice);
-  await download(page, first.invoice);
-  await expect(btn('Редактировать позицию 1')).toHaveCount(0);
-  const revoked = await act('Отозвать счёт', '/invoice/cancel');
-  expect(revoked.documents[0].cancelledAt).not.toBeNull();
-  await expect(page.locator('#processing-heading')).toHaveText(labels[1], {
-    timeout: 8000,
-  });
-  await expect(button(page)).toHaveCount(0);
-  await btn('Редактировать позицию 1').click();
-  await dialog.getByLabel('Количество', { exact: true }).fill('10');
-  await save();
-  await total(page, 13587200);
-  const second = await act('Выставить счёт', '/advance');
-  expect(second.invoice.totalKopecks).toBe(13587200);
-  expect(second.invoice.documentId).not.toBe(first.invoice.documentId);
-  expect(second.invoice.sha256).not.toBe(first.invoice.sha256);
-  await expect(page.locator('#processing-heading')).toHaveText(labels[2], {
-    timeout: 8000,
-  });
-  await download(page, second.invoice);
-  await act('Подтвердить оплату', '/advance');
-  await expect(page.locator('#processing-heading')).toHaveText(labels[3], {
-    timeout: 8000,
-  });
-  await expect(btn('Отозвать счёт')).toHaveCount(0);
-  await expect(btn('Добавить товар')).toHaveCount(0);
-  await expect(btn('Редактировать позицию 1')).toHaveCount(0);
-  await page.reload();
-  await total(page, 13587200);
-  await page.locator('.cabinet-history summary').click();
-  await expect(page.getByText('Счёт отозван', { exact: true })).toBeVisible();
-  expect(errors).toEqual([]);
+  ).toBe(true);
+  await e.setViewportSize({ width: 320, height: 700 });
+  await button(e, 'Распределить позицию 10').click();
+  const d = dialog(e);
+  await expect(
+    d.getByRole('radio', { name: 'Удалённый склад', exact: true }),
+  ).toBeChecked();
+  await expect(
+    d.getByText('Выбран: Удалённый склад', { exact: true }),
+  ).toBeInViewport();
+  await expect(
+    d.getByRole('button', { name: 'Зарезервировать', exact: true }),
+  ).toBeInViewport();
+  expect(await d.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await d.getByLabel('Количество для резерва', { exact: true }).focus();
+  await expect(
+    d.getByLabel('Количество для резерва', { exact: true }),
+  ).toBeFocused();
+  await e.keyboard.press('Escape');
+  await expect(d).toBeHidden();
+  await expect(button(e, 'Распределить позицию 10')).toBeFocused();
 });
