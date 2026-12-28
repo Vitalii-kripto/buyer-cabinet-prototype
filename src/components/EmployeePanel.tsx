@@ -272,17 +272,20 @@ export default function EmployeePanel({
         {invoicePanel}
       </div>
       <div className="employee-actions">
-        <button
-          type="button"
-          className="employee-button employee-secondary"
-          disabled={busy}
-          onClick={() => {
-            pendingFocus.current = null;
-            onRefresh();
-          }}
-        >
-          Обновить данные
-        </button>
+        {error && (
+          <button
+            type="button"
+            className="employee-button employee-secondary"
+            disabled={busy}
+            onClick={() => {
+              pendingFocus.current = null;
+              anchor.current?.focus();
+              onRefresh();
+            }}
+          >
+            Обновить данные
+          </button>
+        )}
         <button
           type="button"
           className="employee-button employee-secondary"

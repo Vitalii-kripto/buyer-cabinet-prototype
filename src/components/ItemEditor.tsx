@@ -142,7 +142,9 @@ export default function ItemEditor({
       >
         <header className="employee-reserve-heading">
           <p className="employee-muted">Позиция № {product.id}</p>
-          <h2 id="employee-editor-title">Резервирование товара</h2>
+          <h2 id="employee-editor-title" tabIndex={-1}>
+            Резервирование товара
+          </h2>
           <p className="employee-reserve-choice-summary">
             {fields.choice === 'none'
               ? 'Склад не выбран'
@@ -384,7 +386,12 @@ export default function ItemEditor({
               type="button"
               className="employee-button employee-secondary"
               disabled={locked}
-              onClick={onRefresh}
+              onClick={() => {
+                dialog.current
+                  ?.querySelector<HTMLElement>('#employee-editor-title')
+                  ?.focus({ preventScroll: true });
+                onRefresh();
+              }}
             >
               Обновить данные
             </button>

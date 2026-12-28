@@ -33,6 +33,12 @@ import PayerDetails from './components/PayerDetails';
 import Positions from './components/Positions';
 import EmployeePanel from './components/EmployeePanel';
 import EventHistory from './components/EventHistory';
+import {
+  InvalidationQueue,
+  publishRevision,
+  subscribeRevision,
+} from './revision-sync';
+import type { RefreshTicket } from './revision-sync';
 
 type Role = 'buyer' | 'employee';
 const roleFromHash = (): Role =>
@@ -319,6 +325,9 @@ function OrderWorkspace({
   const [downloadBusy, setDownloadBusy] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
+  const [syncWarning, setSyncWarning] = useState(false);
+  const queue = useRef(new InvalidationQueue());
+  const readTicket = useRef<RefreshTicket | null>(null);
   const snapshotRef = useRef<Snapshot | null>(null);
   const readRef = useRef<AbortController | null>(null);
   const writeRef = useRef<AbortController | null>(null);
@@ -345,8 +354,13 @@ function OrderWorkspace({
     setError(message);
     cancelDownload();
   }
+  function announce(next: Snapshot) {
+    if (valid())
+      setSyncWarning(!publishRevision(credentials.sessionId, next.revision));
+  }
   function accept(next: Snapshot) {
     if (next.endedAt) {
+      announce(next);
       expireRef.current();
       return;
     }
@@ -362,6 +376,7 @@ function OrderWorkspace({
       if (previous && previous.revision !== next.revision) cancelDownload();
       snapshotRef.current = next;
       setSnapshot(next);
+      if (previous || next.revision > 0) announce(next);
       setNotice(
         next.view.statusLabel +
           '. Подобрано ' +
@@ -375,8 +390,22 @@ function OrderWorkspace({
     setFresh(true);
     setError(null);
   }
-  // A routine poll does not invalidate confirmed content while in flight; failure does.
-  async function refresh(explicit = false) {
+  // Only a lifecycle event, user recovery or revision hint schedules a GET.
+  function refresh(explicit = false) {
+    if (!valid()) return;
+    queue.current.request();
+    if (explicit) explicitRead.current = true;
+    void drainRef.current();
+  }
+  const explicitRead = useRef(false);
+  const drainRef = useRef<() => Promise<void>>(async () => {});
+  function abortRead() {
+    if (readTicket.current) queue.current.restore(readTicket.current);
+    readTicket.current = null;
+    readRef.current?.abort();
+    readRef.current = null;
+  }
+  async function drain() {
     if (
       !valid() ||
       readRef.current ||
@@ -385,8 +414,13 @@ function OrderWorkspace({
       resetRef.current
     )
       return;
+    const ticket = queue.current.take(snapshotRef.current?.revision ?? -1);
+    if (!ticket) return;
+    const explicit = explicitRead.current;
+    explicitRead.current = false;
     const controller = new AbortController();
     readRef.current = controller;
+    readTicket.current = ticket;
     if (explicit || !snapshotRef.current) {
       setBusy(true);
       staleRef.current = true;
@@ -415,20 +449,27 @@ function OrderWorkspace({
     } finally {
       if (readRef.current === controller) {
         readRef.current = null;
-        if (valid()) setBusy(false);
+        readTicket.current = null;
+        if (valid()) {
+          setBusy(false);
+          void drainRef.current();
+        }
       }
     }
   }
   const refreshRef = useRef(refresh);
   useEffect(() => {
     refreshRef.current = refresh;
+    drainRef.current = drain;
   });
   useEffect(() => {
     active.current = true;
+    const pending = queue.current;
     const cancel = () => {
       active.current = false;
       readRef.current?.abort();
       readRef.current = null;
+      readTicket.current = null;
       writeRef.current?.abort();
       writeRef.current = null;
       downloadRef.current?.abort();
@@ -436,13 +477,17 @@ function OrderWorkspace({
     };
     cancelActive.current = cancel;
     const visibleRefresh = () => {
-      if (document.visibilityState === 'visible') void refreshRef.current();
+      if (document.visibilityState === 'visible' && !readRef.current)
+        refreshRef.current();
     };
     window.addEventListener('focus', visibleRefresh);
     document.addEventListener('visibilitychange', visibleRefresh);
     window.addEventListener('online', visibleRefresh);
-    const interval =
-      role === 'buyer' ? setInterval(visibleRefresh, 5000) : null;
+    const unsubscribe = subscribeRevision(credentials.sessionId, (revision) => {
+      if (!active.current || !workspaceMatches(raw)) return;
+      if (pending.hint(revision, snapshotRef.current?.revision ?? -1))
+        void drainRef.current();
+    });
     const expiryTimer = setTimeout(
       () => {
         if (active.current && workspaceMatches(raw)) expireRef.current();
@@ -456,14 +501,17 @@ function OrderWorkspace({
       window.removeEventListener('focus', visibleRefresh);
       document.removeEventListener('visibilitychange', visibleRefresh);
       window.removeEventListener('online', visibleRefresh);
-      if (interval !== null) clearInterval(interval);
+      unsubscribe();
       clearTimeout(expiryTimer);
     };
-  }, [raw, role, credentials.expiresAt, cancelActive]);
+  }, [raw, role, credentials.expiresAt, credentials.sessionId, cancelActive]);
   // A concurrent reset can adopt a new identity before its lock wait has finished.
   // If the initial read was skipped while resetting, load the new order once the wait ends.
   useEffect(() => {
-    if (!resetting && !snapshotRef.current) void refreshRef.current(true);
+    if (!resetting) {
+      if (!snapshotRef.current && !readRef.current) refreshRef.current(true);
+      else void drainRef.current();
+    }
   }, [resetting]);
   async function mutate(
     expectedRevision: number,
@@ -487,8 +535,7 @@ function OrderWorkspace({
       );
       return false;
     }
-    readRef.current?.abort();
-    readRef.current = null;
+    abortRead();
     cancelDownload();
     const controller = new AbortController();
     writeRef.current = controller;
@@ -536,7 +583,10 @@ function OrderWorkspace({
     } finally {
       if (writeRef.current === controller) {
         writeRef.current = null;
-        if (valid()) setBusy(false);
+        if (valid()) {
+          setBusy(false);
+          void drainRef.current();
+        }
       }
     }
   }
@@ -700,8 +750,7 @@ function OrderWorkspace({
       )
     )
       return;
-    readRef.current?.abort();
-    readRef.current = null;
+    abortRead();
     const controller = new AbortController();
     downloadRef.current = controller;
     setDownloadBusy(invoice.documentId);
@@ -743,6 +792,7 @@ function OrderWorkspace({
         downloadRef.current = null;
         if (valid()) setDownloadBusy(null);
       }
+      if (valid()) void drainRef.current();
     }
   }
   if (!snapshot)
@@ -788,6 +838,12 @@ function OrderWorkspace({
       <p className="sr-only" role="status" aria-atomic="true">
         {notice}
       </p>
+      {syncWarning && (
+        <p role="status" className="cabinet-error">
+          Не удалось уведомить другие вкладки. Данные обновятся при возвращении
+          во вкладку или восстановлении связи.
+        </p>
+      )}
       {role === 'employee' ? (
         <>
           {resetError && (
@@ -815,6 +871,7 @@ function OrderWorkspace({
                 resetRef.current = true;
                 void onReset(snapshot.revision).finally(() => {
                   resetRef.current = false;
+                  if (valid()) void drainRef.current();
                 });
               }
             }}
