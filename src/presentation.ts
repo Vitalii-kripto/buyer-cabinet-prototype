@@ -11,6 +11,14 @@ export const batchLabels: Record<Document['stage'], string> = {
 export function warehouseName(snapshot: Snapshot, id: WarehouseId) {
   return snapshot.warehouses.find((w) => w.id === id)?.name ?? id;
 }
+// A short, workspace-local reference, not the immutable document number.
+export function invoiceReference(s: Snapshot, d: Document) {
+  const ordered = [...s.documents].sort((a, b) => a.revision - b.revision);
+  const index = ordered.findIndex((entry) => entry.documentId === d.documentId);
+  return index < 0
+    ? d.number
+    : s.orderNumber + '-' + String(index + 1).padStart(3, '0');
+}
 export function displayDate(date: string) {
   return new Date(date).toLocaleString('ru-RU', {
     dateStyle: 'short',
@@ -73,7 +81,7 @@ export function buyerNextStep(s: Snapshot): string {
         : 'Счёт ожидает отметки оплаты: ') +
       stores +
       (awaiting.some((d) => d.warehouseId === null)
-        ? ' · ' + awaiting.map((d) => d.number).join(', ')
+        ? ' · ' + awaiting.map((d) => invoiceReference(s, d)).join(', ')
         : '') +
       '.' +
       remainder +

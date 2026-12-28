@@ -14,6 +14,22 @@ const button = (p: Page, name: string) =>
 const rows = (p: Page) => p.locator('[data-item-id]:visible');
 const item = (p: Page, id: number) =>
   p.locator(`[data-item-id="${id}"]:visible`);
+const expandPosition = async (p: Page, id: number) => {
+  const row = item(p, id);
+  const toggle = row.getByRole('button', {
+    name: 'Подробнее о позиции ' + id,
+    exact: true,
+  });
+  await toggle.click();
+  await expect(row.locator('.compact-position-detail')).toBeVisible();
+};
+const collapsePosition = async (p: Page, id: number) => {
+  const row = item(p, id);
+  await row
+    .getByRole('button', { name: 'Свернуть позицию ' + id, exact: true })
+    .click();
+  await expect(row.locator('.compact-position-detail')).toBeHidden();
+};
 const dialog = (p: Page) => p.getByRole('dialog');
 const rub = (n: number) =>
   (n / 100)
@@ -175,7 +191,18 @@ test('warehouse lifecycle, exact source data and two generated PDFs', async ({
   ).toBe('#047857');
   for (const p of [page, e]) {
     for (const line of source.items) {
-      await expect(item(p, line.id)).toContainText(line.clientName);
+      if (p === e && line.id === 1) {
+        await expect(
+          item(p, 1).locator('.compact-position-client h3'),
+        ).toHaveAttribute('title', line.clientName);
+        await expandPosition(p, 1);
+        await expect(
+          item(p, 1).locator('.compact-position-detail'),
+        ).toContainText(line.clientName);
+        await collapsePosition(p, 1);
+      } else {
+        await expect(item(p, line.id)).toContainText(line.clientName);
+      }
       await expect(item(p, line.id)).toContainText(String(line.quantity));
       if (line.supplierName)
         await expect(item(p, line.id)).toContainText(line.supplierName);
@@ -203,9 +230,18 @@ test('warehouse lifecycle, exact source data and two generated PDFs', async ({
   );
   await expect(item(page, 10)).toContainText('Удалённый склад');
   await expect(item(page, 10)).toContainText('10 рабочих дней после оплаты');
-  await expect(item(e, 10).locator('[data-warehouse="main"]')).toContainText(
-    'Свободно',
-  );
+  await expect(item(e, 10).locator('.compact-position-detail')).toBeHidden();
+  await expandPosition(e, 10);
+  await expect(item(e, 10).locator('[data-warehouse="main"]')).toHaveCount(0);
+  const longStock = item(e, 10).locator('[data-warehouse="remote"]');
+  await expect(longStock).toBeVisible();
+  await expect(
+    longStock
+      .locator('dl div')
+      .filter({ has: e.getByText('Свободно', { exact: true }) })
+      .locator('dd'),
+  ).toHaveText('30');
+  await collapsePosition(e, 10);
   await Promise.all([page.reload(), e.reload()]);
   await expect(stage(page)).toHaveText('Подбираем товары');
   await expect(stage(e, true)).toHaveText('Подбираем товары');
@@ -253,7 +289,7 @@ test('warehouse lifecycle, exact source data and two generated PDFs', async ({
   await status(page, 'Оплата получена');
   s = await move(main, 'Начать подготовку к отгрузке');
   await status(page, 'Готовим к отгрузке');
-  s = await move(main, 'Отметить отгрузку', true);
+  s = await move(main, 'Подтвердить отгрузку', true);
   expect(s.view.partial).toBe(true);
   expect(s.view.fulfilledPositions).toBe(9);
   expect(s.view.shippedQuantity).toBe(102);
@@ -297,7 +333,7 @@ test('warehouse lifecycle, exact source data and two generated PDFs', async ({
     s.documents.find((d) => d.documentId === remote.documentId)?.plannedDate,
   ).not.toBeNull();
   s = await move(remote, 'Начать подготовку к отгрузке');
-  s = await move(remote, 'Отметить отгрузку', true);
+  s = await move(remote, 'Подтвердить отгрузку', true);
   expect(s.view).toMatchObject({
     complete: true,
     partial: false,
@@ -537,14 +573,22 @@ test('buyer quantity stays concise and shows actual quantity differences', async
     item(p, id).locator('.positions-quantities').first();
   await expect(qty(page, 1)).toHaveText('8 шт.');
   await expect(qty(page, 10)).toHaveText('4 шт.');
-  await expect(qty(e, 1).locator('dt')).toHaveCount(9);
+  const employeeQty = item(e, 1).locator('.compact-position-qty');
+  await expect(employeeQty.locator('dt')).toHaveCount(2);
+  await expect(employeeQty).toContainText('В резерве');
+  await expandPosition(e, 1);
+  await expect(
+    item(e, 1).locator('.compact-position-detail-qty dt'),
+  ).toHaveCount(7);
+  await collapsePosition(e, 1);
   await selection(e, 1, 10, 6, 0);
   await expect(qty(page, 1)).toContainText('10 шт.', { timeout: 8000 });
   await expect(qty(page, 1)).toContainText('Запрошено: 8 шт.');
   await expect(qty(page, 1)).toContainText('Подобрано: 6 шт.');
   await expect(qty(page, 1)).not.toContainText('В резерве');
   await expect(qty(page, 1)).not.toContainText('Оплачено');
-  await expect(qty(e, 1)).toContainText('В резерве');
+  await expect(employeeQty).toContainText('В резерве');
+  await expect(employeeQty).toContainText('6 шт.');
   await selection(e, 1, 8, 8, 0);
   await expect(qty(page, 1)).toHaveText('8 шт.', { timeout: 8000 });
 });
@@ -888,7 +932,17 @@ test('event sync in three tabs: idle zero GET, subsecond peers and native fallba
   await measured(
     'split restore',
     () => selection(e, 1, 8, 5, 3),
-    (p) => waitMoney(p, 13178600),
+    async (p, emp) => {
+      await waitMoney(p, 13178600);
+      if (emp) {
+        await expect(
+          item(p, 1).locator('.compact-position-delivery'),
+        ).toContainText('Основной склад');
+        await expect(
+          item(p, 1).locator('.compact-position-delivery'),
+        ).toContainText('Удалённый склад');
+      }
+    },
   );
   // Move all eight back to main before first batch, test one more revision without altering amount.
   s = await measured(
@@ -906,13 +960,13 @@ test('event sync in three tabs: idle zero GET, subsecond peers and native fallba
               ? !row
                   .querySelector('.positions-delivery-groups')
                   ?.textContent?.includes('Удалённый склад')
-              : [
-                  ...row.querySelectorAll('[data-warehouse="remote"] dl div'),
-                ].some(
-                  (d) =>
-                    d.querySelector('dt')?.textContent === 'До счёта' &&
-                    d.querySelector('dd')?.textContent === '0',
-                ))
+              : !!row.querySelector('.compact-position-delivery') &&
+                row
+                  .querySelector('.compact-position-delivery')
+                  ?.textContent?.includes('Основной склад') &&
+                !row
+                  .querySelector('.compact-position-delivery')
+                  ?.textContent?.includes('Удалённый склад'))
           );
         },
         undefined,
@@ -956,7 +1010,7 @@ test('event sync in three tabs: idle zero GET, subsecond peers and native fallba
   );
   await measured(
     'main ship',
-    () => act(main, 'Отметить отгрузку', true),
+    () => act(main, 'Подтвердить отгрузку', true),
     (p, emp) => waitStatus(p, 'Частично отгружено: 9 из 10', emp),
   );
   await measured(
@@ -984,32 +1038,42 @@ test('event sync in three tabs: idle zero GET, subsecond peers and native fallba
   await measured(
     'remote pay',
     () => act(remote, 'Подтвердить оплату', true),
-    (p) =>
-      p.waitForFunction(
-        (id) =>
-          !!document
-            .querySelector('[data-document-id="' + id + '"]')
-            ?.textContent?.includes('Плановый крайний срок отгрузки партии'),
-        remote.documentId,
-        { timeout: 5000 },
-      ),
+    async (p, emp) => {
+      if (emp)
+        await expect(
+          p.locator(
+            '[data-document-id="' +
+              remote.documentId +
+              '"] .employee-part-state',
+          ),
+        ).toContainText('До ', { timeout: 5000 });
+      else
+        await expect(
+          p.locator('[data-shipment-document="' + remote.documentId + '"]'),
+        ).toContainText('Отгрузка до ', { timeout: 5000 });
+    },
   );
   await measured(
     'remote prepare',
     () => act(remote, 'Начать подготовку к отгрузке'),
-    (p) =>
-      p.waitForFunction(
-        (id) =>
-          !!document
-            .querySelector('[data-document-id="' + id + '"]')
-            ?.textContent?.includes('Подготовка начата'),
-        remote.documentId,
-        { timeout: 5000 },
-      ),
+    async (p, emp) => {
+      const card = p.locator('[data-document-id="' + remote.documentId + '"]');
+      if (emp)
+        await expect(card.locator('.employee-part-state strong')).toHaveText(
+          'Готовим к отгрузке',
+          { timeout: 5000 },
+        );
+      else
+        await expect(
+          p.locator(
+            '[data-shipment-document="' + remote.documentId + '"] strong',
+          ),
+        ).toHaveText('Готовим к отгрузке', { timeout: 5000 });
+    },
   );
   s = await measured(
     'remote ship',
-    () => act(remote, 'Отметить отгрузку', true),
+    () => act(remote, 'Подтвердить отгрузку', true),
     (p, emp) => waitStatus(p, 'Товары отгружены', emp),
   );
   expect(s.view).toMatchObject({
@@ -1377,7 +1441,18 @@ test('three warehouses: source terms, real three invoices and synchronized fulfi
   );
   for (const p of [page, e]) {
     for (const original of source.items) {
-      await expect(item(p, original.id)).toContainText(original.clientName);
+      if (p === e && original.id === 1) {
+        await expect(
+          item(p, 1).locator('.compact-position-client h3'),
+        ).toHaveAttribute('title', original.clientName);
+        await expandPosition(p, 1);
+        await expect(
+          item(p, 1).locator('.compact-position-detail'),
+        ).toContainText(original.clientName);
+        await collapsePosition(p, 1);
+      } else {
+        await expect(item(p, original.id)).toContainText(original.clientName);
+      }
       if (original.supplierName)
         await expect(item(p, original.id)).toContainText(original.supplierName);
       if (original.shippingEta)
@@ -1390,19 +1465,19 @@ test('three warehouses: source terms, real three invoices and synchronized fulfi
   await expect(item(page, 10).locator('.positions-total:visible')).toHaveText(
     /^(?:Сумма выбранного: )?—$/,
   );
-  for (const g of groups.slice(0, 2))
-    await expect(
-      page.locator(
-        '[data-warehouse-summary="' + g.id + '"] .cabinet-warehouse-amount',
-      ),
-    ).toHaveText(
-      new RegExp(
-        rub(g.amount)
-          .split('')
-          .map((c) => (/\d/.test(c) ? c + '\\s*' : c))
-          .join(''),
-      ),
+  for (const g of groups.slice(0, 2)) {
+    const group = page.locator('[data-warehouse-summary="' + g.id + '"]');
+    await expect(group).toContainText('Ожидает счёта');
+    await expect(group).toContainText(
+      g.id === 'fast'
+        ? '2-3 рабочих дня после оплаты'
+        : '5-7 рабочих дней после оплаты',
     );
+    await expect(group).not.toContainText('₽');
+  }
+  await expect(page.locator('[data-warehouse-summary="long"]')).toContainText(
+    'стоимость уточняется',
+  );
   await page.waitForTimeout(250);
   const idle = [...counts];
   await page.waitForTimeout(16000);
@@ -1491,8 +1566,17 @@ test('three warehouses: source terms, real three invoices and synchronized fulfi
   for (const g of groups) {
     s = await sync(
       'issue ' + g.id,
-      () =>
-        mutation(e, button(e, 'Выставить счёт — ' + g.name), '/invoices', true),
+      async () => {
+        const separate = e.locator('.employee-separate-issue');
+        if (!(await separate.evaluate((el) => (el as HTMLDetailsElement).open)))
+          await separate.locator('summary').click();
+        return mutation(
+          e,
+          button(e, 'Выставить счёт — ' + g.name),
+          '/invoices',
+          true,
+        );
+      },
       async (p) => {
         await expect(downloads(p)).toHaveCount(docs.length + 1);
       },
@@ -1537,7 +1621,7 @@ test('three warehouses: source terms, real three invoices and synchronized fulfi
       fulfilled === 10
         ? 'Товары отгружены'
         : 'Частично отгружено: ' + fulfilled + ' из 10';
-    s = await act(d, 'Отметить отгрузку', true);
+    s = await act(d, 'Подтвердить отгрузку', true);
     await expect(stage(page)).toHaveText(label);
     await expect(stage(peer, true)).toHaveText(label);
     expect(s.view.fulfilledPositions).toBe(fulfilled);
@@ -1729,6 +1813,89 @@ test('selected invoice: arbitrary rows, one PDF and payment, three independent s
   }
   await expect(downloads(page)).toHaveCount(1);
   await expect(downloads(e)).toHaveCount(1);
+  for (const p of [page]) {
+    const overview = p.locator('.cabinet-warehouse-overview');
+    await expect(overview.locator('[data-warehouse-summary]')).toHaveCount(3);
+    await expect(overview.locator('a, [data-document-id]')).toHaveCount(0);
+    for (const g of groups) {
+      const w = overview.locator('[data-warehouse-summary="' + g.id + '"]');
+      await expect(w).toContainText('Ожидает оплаты');
+      await expect(
+        w.locator('[data-shipment-document="' + doc.documentId + '"]'),
+      ).toHaveCount(1);
+      await expect(w).not.toContainText('₽');
+    }
+    const current = p.locator('.cabinet-current-invoices');
+    await expect(current.locator('[data-document-id]')).toHaveCount(1);
+    const card = current.locator('[data-document-id="' + doc.documentId + '"]');
+    await expect(card.locator('.cabinet-document-title')).toContainText(
+      '853933-002',
+    );
+    await expect(card.locator('.cabinet-document-title')).not.toContainText(
+      doc.number,
+    );
+    const official = card.locator('.cabinet-official-number');
+    await expect(official.locator('p').first()).toBeHidden();
+    await official.locator('summary').click();
+    await expect(official.locator('p').first()).toHaveText(doc.number);
+    await official.locator('summary').click();
+    const history = p.locator('.cabinet-cancelled-invoices');
+    await expect(history.locator('summary').first()).toHaveText(
+      'История отозванных счетов (1)',
+    );
+    await expect(
+      history.locator('[data-document-id="' + sub.documentId + '"]'),
+    ).toBeHidden();
+    await history.locator('summary').first().click();
+    await expect(
+      history.locator('[data-document-id="' + sub.documentId + '"]'),
+    ).toContainText('853933-001');
+    await expect(history.locator('.cabinet-download')).toHaveCount(0);
+    await history.locator('summary').first().click();
+    await expect(
+      p.locator(
+        '.cabinet-batch-steps, .cabinet-combined-part, .cabinet-payment',
+      ),
+    ).toHaveCount(0);
+    await expect(current.locator('[data-shipment-document]')).toHaveCount(0);
+    await expect(p.locator('.buyer-financial-grid')).toContainText('136 786');
+    await expect(p.locator('.buyer-compact-counts')).toContainText(
+      '10 из 10 позиций',
+    );
+  }
+  await expect(batch(e, sub.documentId)).toHaveCount(0);
+  await expect(
+    e.locator(
+      '.cabinet-warehouse-overview, .cabinet-current-invoices, .cabinet-combined-part',
+    ),
+  ).toHaveCount(0);
+  await expect(e.locator('.employee-documents [data-document-id]')).toHaveCount(
+    1,
+  );
+  await expect(e.locator('.employee-issue-tools')).toHaveCount(0);
+  const operation = batch(e, doc.documentId);
+  await expect(operation.locator('.employee-invoice-head h3')).toContainText(
+    '853933-002',
+  );
+  await expect(operation.locator('.employee-invoice-head')).not.toContainText(
+    doc.number,
+  );
+  await expect(operation.locator('.employee-part-row')).toHaveCount(3);
+  await expect(
+    operation.locator('.employee-invoice-detail .employee-batch-steps:visible'),
+  ).toHaveCount(0);
+  await operation.locator('.employee-invoice-detail > summary').click();
+  await expect(operation.locator('.employee-invoice-detail')).toContainText(
+    doc.number,
+  );
+  await expect(
+    operation.locator('.employee-invoice-detail .employee-batch-steps:visible'),
+  ).toHaveCount(3);
+  await operation.locator('.employee-invoice-detail > summary').click();
+  await expect(e.locator('.cabinet-cancelled-invoices article')).toBeHidden();
+  await expect(
+    e.locator('.cabinet-cancelled-invoices .cabinet-download'),
+  ).toHaveCount(0);
   await page
     .getByRole('navigation', { name: 'Перейти к неоплаченным счетам' })
     .getByRole('link')
@@ -1783,7 +1950,7 @@ test('selected invoice: arbitrary rows, one PDF and payment, three independent s
     );
     s = await mutation(
       e,
-      part.getByRole('button', { name: 'Отметить отгрузку', exact: true }),
+      part.getByRole('button', { name: 'Подтвердить отгрузку', exact: true }),
       '/invoices/' + doc.documentId + '/action',
       true,
     );
@@ -1791,6 +1958,29 @@ test('selected invoice: arbitrary rows, one PDF and payment, three independent s
     shipped += g.amount;
     expect(s.view.fulfilledPositions).toBe(done);
     expect(s.view.shippedKopecks).toBe(shipped);
+    await expect(
+      page.locator(
+        '[data-warehouse-summary="' +
+          g.id +
+          '"] [data-shipment-document="' +
+          doc.documentId +
+          '"] strong',
+      ),
+    ).toHaveText('Товары отгружены');
+    await expect(part.locator('.employee-part-state strong')).toHaveText(
+      'Партия отгружена',
+    );
+    for (const id of g.ids)
+      await expect(item(e, id).locator('.employee-item-shipped')).toHaveText(
+        'Товар отгружен',
+      );
+    await expect(e.locator('.employee-item-shipped')).toHaveCount(done);
+    await expect(page.locator('.buyer-item-shipped:visible')).toHaveCount(done);
+    for (const id of g.ids)
+      await expect(item(page, id).locator('.buyer-item-shipped')).toHaveText(
+        'Товар отгружен',
+      );
+
     expect(
       s.documents.find((x) => x.documentId === doc.documentId)?.stage,
     ).toBe(done === 10 ? 'shipped' : 'partially_shipped');
@@ -1821,4 +2011,74 @@ test('selected invoice: arbitrary rows, one PDF and payment, three independent s
       await layout(p);
     }
   expect(errors).toEqual([]);
+});
+
+test('compact employee rows: height, independent disclosure and exact regional stock @three', async ({
+  page,
+  context,
+}, info) => {
+  const e = await context.newPage();
+  await e.setViewportSize(
+    info.project.name === 'mobile'
+      ? { width: 320, height: 700 }
+      : { width: 1440, height: 900 },
+  );
+  await shared(page, e);
+  await expect(e.locator('.compact-position')).toHaveCount(10);
+  await expect(e.locator('.compact-position-detail:visible')).toHaveCount(0);
+  await expect(e.locator('.compact-position [data-warehouse]')).toHaveCount(0);
+  const sizes = await e
+    .locator('.compact-position')
+    .evaluateAll((xs) => xs.map((x) => x.getBoundingClientRect().height));
+  if (info.project.name === 'desktop')
+    expect(sizes.every((h) => h >= 100 && h <= 130)).toBe(true);
+  const row = item(e, 9);
+  await expect(row.locator('.compact-position-delivery')).toContainText(
+    'Региональный склад',
+  );
+  await expect(row.locator('.compact-position-summary')).toContainText(
+    '17 242',
+  );
+  const toggle = row.getByRole('button', {
+    name: 'Подробнее о позиции 9',
+    exact: true,
+  });
+  await toggle.focus();
+  await toggle.press('Enter');
+  await expect(row.locator('.compact-position-detail')).toBeVisible();
+  await expect(row.locator('[data-warehouse]')).toHaveCount(1);
+  const details = row.locator('[data-warehouse="regional"]');
+  for (const [label, value] of [
+    ['На складе', '25'],
+    ['Зарезервировано', '2'],
+    ['Свободно', '23'],
+    ['До счёта', '2'],
+    ['По счетам', '0'],
+    ['Отгружено', '0'],
+  ]) {
+    await expect(
+      details
+        .locator('dl div')
+        .filter({ has: e.getByText(label, { exact: true }) })
+        .locator('dd'),
+    ).toHaveText(value);
+  }
+  await expandPosition(e, 10);
+  await expect(row.locator('.compact-position-detail')).toBeVisible();
+  await expect(item(e, 10).locator('[data-warehouse]')).toHaveCount(1);
+  await collapsePosition(e, 10);
+  await expect(row.locator('.compact-position-detail')).toBeVisible();
+  await collapsePosition(e, 9);
+  for (const width of [1440, 768, 390, 320]) {
+    await e.setViewportSize({ width, height: 900 });
+    await layout(e);
+    expect(
+      await e
+        .locator('.compact-position-actions button')
+        .evaluateAll((xs) =>
+          xs.every((x) => x.getBoundingClientRect().height >= 44),
+        ),
+    ).toBe(true);
+  }
+  await expect(page.locator('.compact-position')).toHaveCount(0);
 });

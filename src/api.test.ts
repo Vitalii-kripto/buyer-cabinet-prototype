@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import InvoiceSummary from './components/InvoiceSummary';
 import StatusOverview from './components/StatusOverview';
+import Positions from './components/Positions';
 import {
   createSession,
   getSession,
@@ -839,17 +840,27 @@ describe('C6 rendered summaries with validated new-contract fixtures', () => {
       }),
     );
     expect(snapshotSchema.safeParse(s).success).toBe(true);
-    expect(html).toContain('Сроки по товарам:');
-    expect(html).toContain('2-3 рабочих дня после оплаты');
-    expect(html).toContain('5-7 рабочих дней после оплаты');
-    expect(html).toContain('Плановый крайний срок отгрузки партии:');
+    const items = renderToStaticMarkup(
+      createElement(Positions, {
+        items: s.view.items,
+        warehouses: s.warehouses,
+        documents: s.documents,
+      }),
+    );
+    const status = renderToStaticMarkup(
+      createElement(StatusOverview, { snapshot: s }),
+    );
+    expect(items).toContain('2-3 рабочих дня после оплаты');
+    expect(items).toContain('5-7 рабочих дней после оплаты');
+    expect(html).toContain('Отгрузка до ');
     expect(html).toContain('05.01.2027');
-    expect(html).toContain('Предварительная стоимость');
-    expect(html).toContain(
+    expect(status).toContain('Предварительная стоимость');
+    expect(status).toContain(
       'Итог может измениться после подбора оставшихся товаров.',
     );
-    expect(html).not.toContain('Срок: 1 раб. дн.');
-    expect(html).toContain('aria-current="step"');
+    expect(items).not.toContain('Срок: 1 раб. дн.');
+    expect(status).toContain('Этапы обработки заявки');
+    expect(html).not.toContain('cabinet-batch-steps');
   });
   it('renders ten-day synthetic invoice deadline and a truthful next action', () => {
     const s = pay(currentTerms(tenthIssued()));
@@ -866,7 +877,15 @@ describe('C6 rendered summaries with validated new-contract fixtures', () => {
       createElement(StatusOverview, { snapshot: s }),
     );
     expect(snapshotSchema.safeParse(s).success).toBe(true);
-    expect(html).toContain('10 рабочих дней после оплаты');
+    const items = renderToStaticMarkup(
+      createElement(Positions, {
+        items: s.view.items,
+        warehouses: s.warehouses,
+        documents: s.documents,
+      }),
+    );
+    expect(items).toContain('10 рабочих дней после оплаты');
+    expect(html).toContain('Отгрузка до ');
     expect(html).toContain('08.01.2027');
     expect(status).toContain('Следующий шаг');
     expect(status).toContain('От вас действий не требуется.');
@@ -1355,12 +1374,17 @@ describe('C7 exact profile contract', () => {
     expect(html).toContain('data-warehouse-summary="fast"');
     expect(html).toContain('data-warehouse-summary="regional"');
     expect(html).toContain('data-warehouse-summary="long"');
-    expect(html).toContain('65 844');
-    expect(html).toContain('65 942');
+    expect(html).not.toContain('65 844');
+    expect(html).not.toContain('65 942');
+    const status = renderToStaticMarkup(
+      createElement(StatusOverview, { snapshot: s }),
+    );
+    expect(status).toContain('131 786');
+    expect(status).toContain('Предварительная стоимость');
     const long = html.slice(html.indexOf('data-warehouse-summary="long"'));
-    expect(long).toContain('Ещё не рассчитана');
+    expect(long).toContain('Ожидает подбора');
+    expect(long).toContain('стоимость уточняется');
     expect(long).toContain('10 рабочих дней после оплаты (учебный срок)');
-    expect(html).toContain('Предварительная стоимость');
   });
 });
 
@@ -1836,8 +1860,9 @@ describe('C8 selected invoice contract', () => {
       createElement(StatusOverview, { snapshot: s }),
     );
     expect((html.match(/class="cabinet-download"/g) || []).length).toBe(1);
-    expect((html.match(/data-part-warehouse=/g) || []).length).toBe(3);
-    expect(html).toContain('Ожидается единая отметка оплаты всего счёта.');
+    expect((html.match(/data-shipment-document=/g) || []).length).toBe(3);
+    expect((html.match(/data-document-id=/g) || []).length).toBe(1);
+    expect(html).toContain('Ожидает отметки оплаты');
     expect(status).toContain('#invoice-' + d.documentId);
     expect(status).toContain(d.number);
     selectedActionFixture(s, d, 'pay');
@@ -1852,8 +1877,9 @@ describe('C8 selected invoice contract', () => {
         onDownload: () => {},
       }),
     );
-    expect(partial).toContain('Частично отгружено');
-    expect(partial).toContain('30.12.2026');
+    expect(partial).toContain('Товары отгружены');
+    expect(partial).toContain('Оплачен');
+    expect(partial).toContain('Отгружено:');
     expect(partial).toContain('08.01.2027');
     expect(buyerNextStep(s)).toContain('Ожидайте подготовки');
   });

@@ -122,8 +122,8 @@ def stage_details(count, matched, available):
         dict(id="matching", label="Подбираем товары", description=summary + (" Доступен предварительный счёт." if available else " Счёт будет доступен после выставления."), next="Выставим счёт по подобранным позициям.", action=no_action),
         dict(id="invoiced", label="Счёт выставлен", description=f"Счёт выставлен на {matched} поз. " + excluded, next="Ожидаем отметку об оплате.", action="Скачайте счёт для ознакомления. Не для оплаты."),
         dict(id="paid", label="Оплата получена", description=f"Оплата отмечена по {matched} поз. счёта. " + excluded, next="Начнём подготовку к отгрузке.", action=no_action),
-        dict(id="preparing", label="Готовим к отгрузке", description=f"Готовим к отгрузке {matched} поз. счёта. " + excluded, next="Отметим отгрузку.", action=no_action),
-        dict(id="shipped", label="Товары отгружены", description=f"Отгрузка отмечена по {matched} поз. счёта. " + excluded, next="Обработка позиций счёта завершена.", action=no_action),
+        dict(id="preparing", label="Готовим к отгрузке", description=f"Готовим к отгрузке {matched} поз. счёта. " + excluded, next="Подтвердим отгрузку.", action=no_action),
+        dict(id="shipped", label="Товары отгружены", description=f"Отгрузка подтверждена по {matched} поз. счёта. " + excluded, next="Обработка позиций счёта завершена.", action=no_action),
     ]
 
 

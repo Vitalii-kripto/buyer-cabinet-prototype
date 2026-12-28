@@ -74,14 +74,40 @@ function Quantity({ item: i, employee }: { item: Item; employee: boolean }) {
   );
 }
 function Status({ item: i }: { item: Item }) {
+  const shipped =
+    i.shippedQuantity > 0 &&
+    i.remainingQuantity === 0 &&
+    i.status !== 'excluded';
+  const label =
+    i.status === 'excluded'
+      ? 'Исключено'
+      : shipped
+        ? 'Товар отгружен'
+        : i.shippedQuantity > 0
+          ? 'Частично отгружено'
+          : i.paidQuantity > 0
+            ? i.paidQuantity === i.targetQuantity
+              ? 'Оплачено'
+              : 'Частично оплачено'
+            : i.invoicedQuantity > 0
+              ? i.invoicedQuantity === i.targetQuantity
+                ? 'Счёт выставлен'
+                : 'Частично в счёте'
+              : i.status === 'matched'
+                ? i.unselectedQuantity > 0
+                  ? 'Частично подобрано'
+                  : 'Подобрано'
+                : 'В подборе';
   return (
     <div className="positions-status-wrap">
-      <span className={'positions-status positions-status--' + i.status}>
-        {i.status === 'matched'
-          ? 'Подобрано'
-          : i.status === 'excluded'
-            ? 'Исключено'
-            : 'В подборе'}
+      <span
+        className={
+          'positions-status positions-status--' +
+          i.status +
+          (shipped ? ' buyer-item-shipped' : '')
+        }
+      >
+        {label}
       </span>
       {i.excluded && i.status !== 'excluded' && (
         <span className="positions-muted">Невыставленный остаток исключён</span>
@@ -92,9 +118,11 @@ function Status({ item: i }: { item: Item }) {
 function ProductInfo({
   item: i,
   product: p,
+  showStatus = true,
 }: {
   item: Item;
   product?: Product;
+  showStatus?: boolean;
 }) {
   const name = p?.supplierName ?? i.supplierName,
     sku = p?.supplierSku ?? i.supplierSku,
@@ -117,7 +145,7 @@ function ProductInfo({
       {p?.syntheticOffer && (
         <p className="positions-muted">Предложение складского каталога</p>
       )}
-      <Status item={i} />
+      {showStatus && <Status item={i} />}
     </div>
   );
 }
@@ -159,21 +187,23 @@ function AllocatedTerms({
     <div className="positions-delivery-terms">
       {terms.map((term) => (
         <p key={term} className="positions-muted">
-          {draft > 0 && term === draftTerm
-            ? issued &&
-              documents.some(
-                (d) =>
-                  d.stage !== 'cancelled' &&
-                  d.lines.some(
-                    (l) =>
-                      l.id === item.id &&
-                      l.warehouseId === warehouseId &&
-                      l.shippingEta === term,
-                  ),
-              )
-              ? 'Резерв и счёт: '
-              : 'Резерв: '
-            : 'По счёту: '}
+          {terms.length === 1
+            ? ''
+            : draft > 0 && term === draftTerm
+              ? issued &&
+                documents.some(
+                  (d) =>
+                    d.stage !== 'cancelled' &&
+                    d.lines.some(
+                      (l) =>
+                        l.id === item.id &&
+                        l.warehouseId === warehouseId &&
+                        l.shippingEta === term,
+                    ),
+                )
+                ? 'Резерв и счёт: '
+                : 'Резерв: '
+              : 'По счёту: '}
           {term}
         </p>
       ))}
@@ -291,10 +321,16 @@ function Delivery({
       {selected.map((a) => (
         <div key={a.warehouseId}>
           <strong>{name(a.warehouseId)}</strong>
-          <p>
-            Выбрано: {a.draft + a.committed + a.shipped} {i.unit} · Отгружено:{' '}
-            {a.shipped}
-          </p>
+          {selected.length > 1 && (
+            <p>
+              {a.draft + a.committed + a.shipped} {i.unit}
+            </p>
+          )}
+          {a.shipped > 0 && i.remainingQuantity > 0 && (
+            <p>
+              Отгружено: {a.shipped} {i.unit}
+            </p>
+          )}
           <AllocatedTerms
             item={i}
             warehouseId={a.warehouseId}
@@ -323,9 +359,7 @@ export default function Positions({
       <div className="positions-heading">
         <h2 id="positions-heading">{heading}</h2>
         <p>
-          Позиций: {items.length} · Подобрано:{' '}
-          {items.filter((i) => i.status === 'matched').length} · В подборе:{' '}
-          {items.filter((i) => i.status === 'pending').length}
+          Позиций: {items.length}
           {(employee || excluded > 0) && ' · Исключено: ' + excluded}
         </p>
       </div>
@@ -406,7 +440,7 @@ export default function Positions({
                   <Status item={i} />
                 </div>
                 <strong>{i.clientName}</strong>
-                <ProductInfo item={i} product={product(i)} />
+                <ProductInfo item={i} product={product(i)} showStatus={false} />
                 <Quantity item={i} employee={employee} />
                 {employee ? (
                   <Stock

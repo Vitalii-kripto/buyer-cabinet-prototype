@@ -384,3 +384,23 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* Buyer rows: the warehouse ledger is not part of the customer scenario. */
+.buyer-overview ~ .positions-section .positions-table-v3 th:nth-child(4) {
+  width: 12%;
+}
+.buyer-overview ~ .positions-section .positions-table-v3 th:nth-child(5) {
+  width: 23%;
+}
+.buyer-overview ~ .positions-section .positions-table-v3 td,
+.buyer-overview ~ .positions-section .positions-table-v3 th {
+  padding: var(--space-2) var(--space-3);
+}
+.buyer-overview ~ .positions-section .positions-card {
+  gap: var(--space-2);
+}
+.buyer-item-shipped {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+  font-weight: var(--weight-semibold);
+}

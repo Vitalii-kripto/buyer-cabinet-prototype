@@ -1,5 +1,5 @@
 import { useRef, useState, useEffect } from 'react';
-import type { ReactNode } from 'react';
+import { Download } from 'lucide-react';
 import type {
   Snapshot,
   Item,
@@ -9,8 +9,10 @@ import type {
   Document,
 } from '../api';
 import { moneyText } from '../order-format';
-import { offerEta, documentTerms } from '../delivery-terms';
-import Positions from './Positions';
+import { invoiceReference, costCopy } from '../presentation';
+import { documentParts } from '../types';
+import { offerEta } from '../delivery-terms';
+import Positions from './EmployeeCompactPositions';
 import ItemEditor from './ItemEditor';
 import InvoiceEditor, { captureInvoiceDraft } from './InvoiceEditor';
 import type { InvoiceDraft } from './InvoiceEditor';
@@ -40,7 +42,10 @@ type Props = {
     action: BatchAction,
     warehouseId?: WarehouseId,
   ) => void;
-  invoicePanel: ReactNode;
+  downloadBusy: string | null;
+  downloadError: string | null;
+  downloadDisabled: boolean;
+  onDownload: (d: Document) => void;
 };
 const batchLabels = {
   invoiced: 'Счёт выставлен',
@@ -55,7 +60,7 @@ const actions: Partial<
 > = {
   invoiced: { action: 'pay', label: 'Подтвердить оплату' },
   paid: { action: 'prepare', label: 'Начать подготовку к отгрузке' },
-  preparing: { action: 'ship', label: 'Отметить отгрузку' },
+  preparing: { action: 'ship', label: 'Подтвердить отгрузку' },
 };
 const stepStages = ['invoiced', 'paid', 'preparing', 'shipped'] as const;
 const localDate = (date: string) =>
@@ -101,7 +106,10 @@ export default function EmployeePanel({
   onIssue,
   onIssueSelected,
   onBatchAction,
-  invoicePanel,
+  downloadBusy,
+  downloadError,
+  downloadDisabled,
+  onDownload,
 }: Props) {
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [invoiceDraft, setInvoiceDraft] = useState<InvoiceDraft | null>(null);
@@ -123,7 +131,36 @@ export default function EmployeePanel({
   const canIssueSelected =
     snapshot.invoiceSelectionAvailable === true &&
     invoiceRows(snapshot).some((r) => r.reason === null);
-  const selectedDocs = snapshot.documents.filter((d) => d.warehouseId === null);
+  const currentDocs = snapshot.documents
+    .filter((d) => d.stage !== 'cancelled')
+    .sort((a, b) => a.revision - b.revision);
+  const cancelledDocs = snapshot.documents.filter(
+    (d) => d.stage === 'cancelled',
+  );
+  const cost = costCopy(snapshot);
+  const pendingCount = v.items.filter(
+    (i) => !i.excluded && i.unselectedQuantity > 0,
+  ).length;
+  const issueStores = snapshot.warehouses.flatMap((w) => {
+    const drafts = v.items.flatMap((i) =>
+      i.allocations
+        .filter((a) => a.warehouseId === w.id && a.draft > 0)
+        .map((a) => ({
+          quantity: a.draft,
+          price: i.unitPriceKopecks ?? 0,
+          term: offerEta(i.id),
+        })),
+    );
+    return drafts.length
+      ? [
+          {
+            ...w,
+            drafts,
+            occupied: occupiedWarehouse(snapshot.documents, w.id),
+          },
+        ]
+      : [];
+  });
   useEffect(() => {
     const cancel = () => {
       pendingFocus.current = null;
@@ -185,6 +222,10 @@ export default function EmployeePanel({
         ? doc.parts.find((p) => p.warehouseId === intent.warehouse)
         : undefined;
     if ((part?.stage ?? doc.stage) !== intent.expected) return;
+    if (doc.stage === 'cancelled') {
+      anchor.current?.focus();
+      return;
+    }
     const section = document.getElementById(
       'employee-batch-' + doc.documentId + (part ? '-' + part.warehouseId : ''),
     );
@@ -263,53 +304,69 @@ export default function EmployeePanel({
           <p>Показано последнее полученное состояние.</p>
         </div>
       )}
-      <div className="employee-overview">
-        <section
-          className="employee-card employee-status-card"
-          aria-labelledby="employee-stage-title"
-        >
+      <section
+        className="employee-card employee-overview-compact"
+        aria-labelledby="employee-stage-title"
+      >
+        <div className="employee-status-compact">
           <p className="employee-muted">Статус заявки</p>
           <h2 id="employee-stage-title">{v.statusLabel}</h2>
           <p>
-            Полностью отгружено позиций: {v.fulfilledPositions} из {v.count}
+            Полностью отгружено: {v.fulfilledPositions} из {v.count} позиций
           </p>
-          {v.partial && (
-            <p className="employee-warning">
-              Часть заявки ещё ожидает подбора или отгрузки.
+          <progress
+            aria-label="Полностью отгруженные позиции"
+            className="cabinet-progress"
+            value={v.fulfilledPositions}
+            max={v.count}
+          />
+          {pendingCount > 0 && (
+            <p className="employee-muted">
+              Ожидают подбора: {pendingCount} поз.
             </p>
           )}
           {v.complete && (
             <p className="employee-terminal">
-              Обработка заявки завершена. Отгружено единиц: {v.shippedQuantity}.
+              Обработка завершена · отгружено {v.shippedQuantity} ед.
             </p>
           )}
-          <dl className="employee-summary">
-            {[
-              { label: 'Выбрано', qty: v.selectedQuantity },
-              { label: 'В резерве', qty: v.reservedQuantity },
-              { label: 'В счетах', qty: v.invoicedQuantity },
-              { label: 'Оплачено', qty: v.paidQuantity },
-              { label: 'Отгружено', qty: v.shippedQuantity },
-            ].map((x) => (
-              <div key={x.label}>
-                <dt>{x.label}</dt>
-                <dd>{x.qty} ед.</dd>
-              </div>
-            ))}
-          </dl>
           {snapshot.stage === 'received' && (
             <button
-              className="employee-button employee-primary"
               type="button"
+              className="employee-button employee-primary"
               disabled={blocked}
               onClick={(e) => perform(e.currentTarget, 'started', onStart)}
             >
               Начать подбор
             </button>
           )}
-        </section>
-        {invoicePanel}
-      </div>
+        </div>
+        <div className="employee-cost-compact">
+          <p id="invoice-heading" className="employee-muted">
+            {cost.label}
+          </p>
+          <p className="cabinet-total">
+            {v.totalKopecks === null
+              ? 'Ещё не рассчитана'
+              : moneyText(v.totalKopecks)}
+          </p>
+          {pendingCount > 0 && <p className="employee-muted">{cost.note}</p>}
+          <dl className="employee-summary employee-metrics">
+            {(['reserved', 'invoiced', 'paid', 'shipped'] as const).map(
+              (k, i) => (
+                <div key={k}>
+                  <dt>
+                    {['В резерве', 'В счетах', 'Оплачено', 'Отгружено'][i]}
+                  </dt>
+                  <dd>
+                    {v[`${k}Quantity`]} ед. · {moneyText(v[`${k}Kopecks`])}
+                  </dd>
+                </div>
+              ),
+            )}
+          </dl>
+        </div>
+      </section>
       <div className="employee-actions">
         {error && (
           <button
@@ -338,217 +395,130 @@ export default function EmployeePanel({
         </button>
       </div>
       <section
-        className="employee-card"
+        className="employee-card employee-operations"
         aria-labelledby="employee-warehouse-title"
       >
         <h2 id="employee-warehouse-title" ref={anchor} tabIndex={-1}>
-          Склады и отгрузки
+          Счета и отгрузки
         </h2>
-        {snapshot.invoiceSelectionAvailable === true && (
-          <div className="employee-selected-entry">
-            <div>
-              <strong>Счёт на выбранные товары</strong>
-              <p className="employee-muted">
-                Можно объединить резерв из разных складов или выбрать отдельные
-                позиции.
-              </p>
-              {!canIssueSelected && (
+        {issueStores.length > 0 && (
+          <div className="employee-issue-tools">
+            {snapshot.invoiceSelectionAvailable === true && (
+              <div className="employee-selected-entry">
                 <p className="employee-muted">
-                  Нет доступных строк резерва для нового счёта.
-                </p>
-              )}
-            </div>
-            <button
-              type="button"
-              className="employee-button employee-primary"
-              disabled={blocked || !canIssueSelected}
-              onClick={openInvoice}
-            >
-              Сформировать счёт
-            </button>
-          </div>
-        )}
-        <div
-          className={
-            'employee-warehouses' +
-            (snapshot.warehouses.length === 3 ? ' employee-three-stores' : '')
-          }
-        >
-          {snapshot.warehouses.map((w) => {
-            const drafts = snapshot.view.items.flatMap((i) =>
-              i.allocations
-                .filter((a) => a.warehouseId === w.id && a.draft > 0)
-                .map((a) => ({
-                  quantity: a.draft,
-                  term: offerEta(i.id),
-                  price:
-                    snapshot.catalogue.find((p) => p.id === i.id)
-                      ?.unitPriceKopecks ?? 0,
-                })),
-            );
-            const total = drafts.reduce((s, a) => s + a.quantity * a.price, 0);
-            const docs = snapshot.documents.filter(
-              (d) => d.warehouseId === w.id,
-            );
-            const active = occupiedWarehouse(snapshot.documents, w.id);
-            return (
-              <section
-                key={w.id}
-                className="employee-warehouse"
-                data-warehouse={w.id}
-                aria-label={w.name}
-              >
-                <h3>{w.name}</h3>
-                {drafts.length > 0 && (
-                  <p className="employee-muted">
-                    Сроки по товарам в резерве:{' '}
-                    {[...new Set(drafts.map((a) => a.term))].join('; ')}
-                  </p>
-                )}
-                <p>
-                  Резерв до счёта: {drafts.reduce((s, a) => s + a.quantity, 0)}{' '}
-                  ед. · {moneyText(total)}
+                  Выберите товары из доступных резервов для нового счёта.
                 </p>
                 <button
-                  className="employee-button employee-primary"
                   type="button"
-                  disabled={
-                    blocked ||
-                    snapshot.stage === 'received' ||
-                    active ||
-                    !drafts.length
-                  }
-                  onClick={(e) =>
-                    perform(
-                      e.currentTarget,
-                      'invoiced',
-                      () => onIssue(w.id),
-                      w.id,
-                    )
-                  }
+                  className="employee-button employee-primary"
+                  disabled={blocked || !canIssueSelected}
+                  onClick={openInvoice}
                 >
-                  Выставить счёт — {w.name}
+                  Сформировать счёт
                 </button>
-                {active && (
-                  <p className="employee-muted">
-                    Сначала завершите действующую отгрузку этого склада или
-                    отзовите неоплаченный счёт.
-                  </p>
-                )}
-                {docs.map((d) => {
-                  const next = actions[d.stage];
-                  return (
-                    <article
-                      key={d.documentId}
-                      id={'employee-batch-' + d.documentId}
-                      className="employee-batch"
+              </div>
+            )}
+            <details
+              className="employee-separate-issue"
+              open={
+                snapshot.invoiceSelectionAvailable !== true ? true : undefined
+              }
+            >
+              <summary>Отдельный счёт по складу</summary>
+              <div className="employee-warehouses">
+                {issueStores.map((w) => (
+                  <section
+                    key={w.id}
+                    className="employee-warehouse"
+                    data-warehouse={w.id}
+                    aria-label={w.name}
+                  >
+                    <h3>{w.name}</h3>
+                    <p>
+                      {w.drafts.reduce((n, d) => n + d.quantity, 0)} ед. ·{' '}
+                      {moneyText(
+                        w.drafts.reduce((n, d) => n + d.quantity * d.price, 0),
+                      )}
+                    </p>
+                    <p className="employee-muted">
+                      {[...new Set(w.drafts.map((d) => d.term))].join('; ')}
+                    </p>
+                    <button
+                      type="button"
+                      className="employee-button employee-secondary"
+                      disabled={
+                        blocked || snapshot.stage === 'received' || w.occupied
+                      }
+                      onClick={(e) =>
+                        perform(
+                          e.currentTarget,
+                          'invoiced',
+                          () => onIssue(w.id),
+                          w.id,
+                        )
+                      }
                     >
-                      <h3 tabIndex={-1}>{batchLabels[d.stage]}</h3>
-                      <p className="employee-muted">{d.number}</p>
-                      <p>
-                        {moneyText(d.totalKopecks)} · Позиций: {d.lines.length}{' '}
-                        · Единиц:{' '}
-                        {d.lines.reduce((sum, l) => sum + l.quantity, 0)}
-                      </p>
+                      Выставить счёт — {w.name}
+                    </button>
+                    {w.occupied && (
                       <p className="employee-muted">
-                        Сроки по товарам: {documentTerms(d).join('; ')}
+                        Сначала завершите действующую партию.
                       </p>
-                      <BatchTimeline doc={d} />
-                      {d.plannedDate && (
-                        <p>
-                          Плановый крайний срок отгрузки партии:{' '}
-                          <time dateTime={d.plannedDate}>
-                            {d.plannedDate.split('-').reverse().join('.')}
-                          </time>
-                        </p>
-                      )}
-                      {d.paidAt && (
-                        <p className="employee-muted">
-                          Оплата отмечена:{' '}
-                          <time dateTime={d.paidAt}>{localDate(d.paidAt)}</time>
-                        </p>
-                      )}
-                      {d.shippedAt && (
-                        <p className="employee-muted">
-                          Отгрузка отмечена:{' '}
-                          <time dateTime={d.shippedAt}>
-                            {localDate(d.shippedAt)}
-                          </time>
-                        </p>
-                      )}
-                      {next && (
-                        <button
-                          type="button"
-                          data-batch-next
-                          className="employee-button employee-primary"
-                          disabled={blocked}
-                          onClick={(e) =>
-                            perform(
-                              e.currentTarget,
-                              next.action === 'pay'
-                                ? 'paid'
-                                : next.action === 'prepare'
-                                  ? 'preparing'
-                                  : 'shipped',
-                              () => onBatchAction(d.documentId, next.action),
-                              w.id,
-                              d.documentId,
-                            )
-                          }
-                        >
-                          {next.label}
-                        </button>
-                      )}
-                      {d.stage === 'invoiced' && (
-                        <button
-                          type="button"
-                          className="employee-button employee-secondary"
-                          disabled={blocked}
-                          onClick={(e) =>
-                            perform(
-                              e.currentTarget,
-                              'cancelled',
-                              () => onBatchAction(d.documentId, 'cancel'),
-                              w.id,
-                              d.documentId,
-                            )
-                          }
-                        >
-                          Отозвать счёт
-                        </button>
-                      )}
-                    </article>
-                  );
-                })}
-              </section>
-            );
-          })}
-        </div>
-        {selectedDocs.length > 0 && (
-          <section
-            className="employee-selected-invoices"
-            aria-labelledby="employee-selected-title"
-          >
-            <h2 id="employee-selected-title">Счета на выбранные товары</h2>
-            {selectedDocs.map((d) => (
+                    )}
+                  </section>
+                ))}
+              </div>
+            </details>
+          </div>
+        )}
+        {currentDocs.length === 0 && issueStores.length === 0 && (
+          <p className="employee-muted">
+            Нет счетов и товаров в резерве для выставления счёта.
+          </p>
+        )}
+        <div className="employee-documents">
+          {currentDocs.map((d) => {
+            const combined = d.warehouseId === null;
+            const parts = documentParts(d);
+            return (
               <article
                 key={d.documentId}
                 id={'employee-batch-' + d.documentId}
-                className="employee-batch employee-selected-invoice"
+                data-document-id={d.documentId}
+                className="employee-batch employee-operation-invoice"
               >
-                <h3 tabIndex={-1}>
-                  Счёт {d.number} · {batchLabels[d.stage]}
-                </h3>
-                <p>
-                  {moneyText(d.totalKopecks)} · Строк: {d.lines.length} ·
-                  Складов: {d.parts.length}
-                </p>
+                <div className="employee-invoice-head">
+                  <div>
+                    <h3 tabIndex={-1}>
+                      {combined && parts.length > 1
+                        ? 'Объединённый счёт'
+                        : 'Счёт'}{' '}
+                      {invoiceReference(snapshot, d)}
+                    </h3>
+                    <p className="employee-muted">
+                      {batchLabels[d.stage]} · {moneyText(d.totalKopecks)} ·{' '}
+                      {d.lines.length} поз.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="employee-button employee-secondary cabinet-download"
+                    disabled={downloadDisabled || downloadBusy !== null}
+                    onClick={() => onDownload(d)}
+                    aria-label={'Скачать счёт (PDF), ' + d.number}
+                  >
+                    <Download size={18} aria-hidden="true" />
+                    {downloadBusy === d.documentId
+                      ? 'Скачиваем счёт…'
+                      : 'Скачать счёт (PDF)'}
+                  </button>
+                </div>
                 {d.stage === 'invoiced' && (
                   <div className="employee-actions">
                     <button
                       type="button"
-                      className="employee-button employee-primary"
                       data-batch-next
+                      className="employee-button employee-primary"
                       disabled={blocked}
                       onClick={(e) =>
                         perform(
@@ -560,7 +530,9 @@ export default function EmployeePanel({
                         )
                       }
                     >
-                      Подтвердить оплату всего счёта
+                      {combined
+                        ? 'Подтвердить оплату всего счёта'
+                        : 'Подтвердить оплату'}
                     </button>
                     <button
                       type="button"
@@ -576,88 +548,66 @@ export default function EmployeePanel({
                         )
                       }
                     >
-                      Отозвать весь счёт
+                      {combined ? 'Отозвать весь счёт' : 'Отозвать счёт'}
                     </button>
                   </div>
                 )}
-                {d.paidAt && (
-                  <p className="employee-muted">
-                    Оплата всего счёта отмечена:{' '}
-                    <time dateTime={d.paidAt}>{localDate(d.paidAt)}</time>
-                  </p>
-                )}
-                {d.stage === 'cancelled' && (
-                  <p className="employee-muted">
-                    Счёт отозван; резерв по нему освобождён.
-                  </p>
-                )}
-                <div className="employee-selected-parts">
-                  {d.parts.map((part) => {
-                    const name =
-                      snapshot.warehouses.find((w) => w.id === part.warehouseId)
-                        ?.name ?? part.warehouseId;
+                <div className="employee-part-list">
+                  {parts.map((part) => {
                     const lines = d.lines.filter(
                       (l) => l.warehouseId === part.warehouseId,
                     );
-                    const next =
-                      part.stage === 'paid'
-                        ? {
-                            action: 'prepare' as const,
-                            label: 'Начать подготовку к отгрузке',
-                            expected: 'preparing',
-                          }
-                        : part.stage === 'preparing'
-                          ? {
-                              action: 'ship' as const,
-                              label: 'Отметить отгрузку',
-                              expected: 'shipped',
-                            }
-                          : null;
+                    const name =
+                      snapshot.warehouses.find((w) => w.id === part.warehouseId)
+                        ?.name ?? part.warehouseId;
+                    const action = actions[part.stage];
+                    const partAction =
+                      action && action.action !== 'pay' ? action : null;
                     return (
                       <section
                         key={part.warehouseId}
                         id={
-                          'employee-batch-' +
-                          d.documentId +
-                          '-' +
-                          part.warehouseId
+                          combined
+                            ? 'employee-batch-' +
+                              d.documentId +
+                              '-' +
+                              part.warehouseId
+                            : undefined
                         }
-                        className="employee-batch employee-selected-part"
                         data-fulfillment-warehouse={part.warehouseId}
+                        className="employee-part-row"
                         aria-label={name}
                       >
-                        <h3 tabIndex={-1}>
-                          {name} · {batchLabels[part.stage]}
-                        </h3>
-                        <p>
-                          {moneyText(part.totalKopecks)} · Строк: {lines.length}{' '}
-                          · Единиц:{' '}
-                          {lines.reduce((sum, l) => sum + l.quantity, 0)}
-                        </p>
-                        <p className="employee-muted">
-                          Сроки по товарам:{' '}
-                          {[...new Set(lines.map((l) => l.shippingEta))].join(
-                            '; ',
-                          )}
-                        </p>
-                        <BatchTimeline doc={part} />
-                        {part.plannedDate && (
-                          <p>
-                            Плановый крайний срок отгрузки партии:{' '}
-                            <time dateTime={part.plannedDate}>
-                              {part.plannedDate.split('-').reverse().join('.')}
-                            </time>
-                          </p>
-                        )}
-                        {part.shippedAt && (
+                        <div>
+                          <h3 tabIndex={-1}>{name}</h3>
                           <p className="employee-muted">
-                            Отгрузка отмечена:{' '}
-                            <time dateTime={part.shippedAt}>
-                              {localDate(part.shippedAt)}
-                            </time>
+                            {lines.reduce((n, l) => n + l.quantity, 0)} ед.
+                            {combined
+                              ? ' · ' + moneyText(part.totalKopecks)
+                              : ''}
                           </p>
-                        )}
-                        {next && (
+                        </div>
+                        <div className="employee-part-state">
+                          <strong>
+                            {part.stage === 'shipped'
+                              ? 'Партия отгружена'
+                              : batchLabels[part.stage]}
+                          </strong>
+                          <p className="employee-muted">
+                            {part.shippedAt
+                              ? 'Отгружено ' + localDate(part.shippedAt)
+                              : part.plannedDate
+                                ? 'До ' +
+                                  part.plannedDate
+                                    .split('-')
+                                    .reverse()
+                                    .join('.')
+                                : [
+                                    ...new Set(lines.map((l) => l.shippingEta)),
+                                  ].join('; ')}
+                          </p>
+                        </div>
+                        {partAction && (
                           <button
                             type="button"
                             data-batch-next
@@ -666,28 +616,104 @@ export default function EmployeePanel({
                             onClick={(e) =>
                               perform(
                                 e.currentTarget,
-                                next.expected,
+                                partAction.action === 'prepare'
+                                  ? 'preparing'
+                                  : 'shipped',
                                 () =>
                                   onBatchAction(
                                     d.documentId,
-                                    next.action,
-                                    part.warehouseId,
+                                    partAction.action,
+                                    combined ? part.warehouseId : undefined,
                                   ),
-                                part.warehouseId,
+                                combined ? part.warehouseId : undefined,
                                 d.documentId,
                               )
                             }
                           >
-                            {next.label}
+                            {partAction.label}
                           </button>
                         )}
                       </section>
                     );
                   })}
                 </div>
+                <details className="employee-invoice-detail">
+                  <summary>Подробности счёта и этапы</summary>
+                  <p className="employee-muted">
+                    Номер документа в PDF: {d.number}
+                  </p>
+                  <p className="employee-muted">
+                    Выставлен: {localDate(d.issuedAt)}
+                    {d.paidAt
+                      ? ' · Оплата отмечена: ' + localDate(d.paidAt)
+                      : ''}
+                    . Учебный счёт, не для оплаты.
+                  </p>
+                  {parts.map((part) => (
+                    <div
+                      className="employee-invoice-detail-part"
+                      key={part.warehouseId}
+                    >
+                      <h4>
+                        {
+                          snapshot.warehouses.find(
+                            (w) => w.id === part.warehouseId,
+                          )?.name
+                        }
+                      </h4>
+                      <BatchTimeline doc={part} />
+                      {part.plannedDate && (
+                        <p>
+                          Плановый крайний срок отгрузки партии:{' '}
+                          <time dateTime={part.plannedDate}>
+                            {part.plannedDate.split('-').reverse().join('.')}
+                          </time>
+                        </p>
+                      )}
+                      <ul className="cabinet-batch-lines">
+                        {d.lines
+                          .filter((l) => l.warehouseId === part.warehouseId)
+                          .map((l) => (
+                            <li key={l.id}>
+                              {l.clientName} · {l.quantity} {l.unit} ·{' '}
+                              {moneyText(l.lineTotalKopecks)} · {l.shippingEta}
+                            </li>
+                          ))}
+                      </ul>
+                    </div>
+                  ))}
+                </details>
+              </article>
+            );
+          })}
+        </div>
+        {cancelledDocs.length > 0 && (
+          <details className="cabinet-cancelled-invoices">
+            <summary>
+              История отозванных счетов ({cancelledDocs.length})
+            </summary>
+            {cancelledDocs.map((d) => (
+              <article
+                key={d.documentId}
+                className="employee-batch"
+                data-document-id={d.documentId}
+              >
+                <strong>Счёт {invoiceReference(snapshot, d)} · Отозван</strong>
+                <p>
+                  {moneyText(d.totalKopecks)} · {localDate(d.cancelledAt!)}
+                </p>
+                <details className="cabinet-official-number">
+                  <summary>Номер документа в PDF</summary>
+                  <p>{d.number}</p>
+                </details>
               </article>
             ))}
-          </section>
+          </details>
+        )}
+        {downloadError && (
+          <p role="alert" className="cabinet-error">
+            {downloadError}
+          </p>
         )}
       </section>
       <Positions
@@ -695,6 +721,7 @@ export default function EmployeePanel({
         catalogue={snapshot.catalogue}
         warehouses={snapshot.warehouses}
         documents={snapshot.documents}
+        movements={snapshot.movements}
         renderActions={(item) => (
           <button
             type="button"

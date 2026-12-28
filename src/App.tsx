@@ -845,7 +845,7 @@ function OrderWorkspace({
     const message = {
       pay: 'Подтвердить оплату всего счёта? Реальный платёж не выполняется.',
       prepare: null,
-      ship: 'Отметить отгрузку партии? Реальная отгрузка не выполняется.',
+      ship: 'Подтвердить отгрузку партии? Реальная отгрузка не выполняется.',
       cancel: 'Отозвать весь неоплаченный счёт? Его резервы будут освобождены.',
     }[action];
     if (message && !window.confirm(message)) return;
@@ -1030,7 +1030,10 @@ function OrderWorkspace({
             onIssue={onIssue}
             onIssueSelected={onIssueSelected}
             onBatchAction={onBatchAction}
-            invoicePanel={invoicePanel}
+            downloadBusy={downloadBusy}
+            downloadError={downloadError}
+            downloadDisabled={!fresh || busy || resetting}
+            onDownload={(invoice) => void download(invoice)}
           />
           <PayerDetails payer={snapshot.payer} />
           <EventHistory snapshot={snapshot} employee />
@@ -1051,7 +1054,7 @@ function OrderWorkspace({
             </div>
           )}
           <div className="cabinet-content">
-            <div className="cabinet-overview">
+            <div className="cabinet-overview buyer-overview">
               <StatusOverview snapshot={snapshot} />
               {invoicePanel}
             </div>

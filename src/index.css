@@ -921,3 +921,309 @@ body {
 .cabinet-batch[tabindex='-1'] {
   scroll-margin-top: var(--space-3);
 }
+
+/* C10: warehouse summaries are not invoice lists. */
+.cabinet-warehouse-overview .cabinet-warehouse {
+  align-content: start;
+}
+.cabinet-warehouse-statuses {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-weight: var(--weight-medium);
+  font-size: var(--font-size-sm);
+}
+.cabinet-current-invoices h3 {
+  font-size: var(--font-size-lg);
+  font-weight: var(--weight-semibold);
+}
+.cabinet-official-number,
+.cabinet-cancelled-invoices {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.cabinet-official-number summary,
+.cabinet-cancelled-invoices summary {
+  cursor: pointer;
+  min-height: var(--target-min);
+  padding-block: var(--space-2);
+}
+.cabinet-cancelled-invoices {
+  margin-top: var(--space-3);
+}
+.cabinet-cancelled-invoices article {
+  margin-top: var(--space-2);
+}
+@media (min-width: 1280px) {
+  .cabinet-warehouse-overview[data-warehouse-count='3'] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* C12: buyer overview in reading order, no stretched empty side column. */
+.cabinet-overview.buyer-overview {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3);
+}
+.buyer-compact-status {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  align-content: start;
+}
+.buyer-status-top {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.buyer-status-top .cabinet-progress-block {
+  margin: 0;
+}
+.buyer-financial-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  min-width: 0;
+}
+.buyer-financial-grid > div {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+}
+.buyer-financial-grid strong {
+  font-size: var(--font-size-xl);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.buyer-financial-grid .cabinet-total {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.buyer-compact-status .buyer-compact-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  background: transparent;
+}
+.buyer-compact-counts > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.buyer-compact-counts dd {
+  margin: 0;
+}
+.buyer-compact-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.buyer-compact-steps li {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  border-bottom: 0;
+  border-top: 3px solid var(--color-border);
+  padding-top: var(--space-2);
+  min-width: 0;
+}
+.buyer-compact-steps li[data-state='Пройден'],
+.buyer-compact-steps li[data-state='Завершено'],
+.buyer-compact-steps li[data-state='В работе'] {
+  border-top-color: var(--color-primary);
+}
+.buyer-compact-status .cabinet-buyer-next {
+  margin: 0;
+}
+.buyer-extra {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.buyer-extra summary {
+  min-height: var(--target-min);
+  cursor: pointer;
+  padding-block: var(--space-2);
+}
+.buyer-documents-shipments,
+.buyer-documents-shipments .cabinet-current-invoices,
+.buyer-shipments {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.buyer-documents-shipments h2 {
+  font-size: var(--font-size-lg);
+  font-weight: var(--weight-semibold);
+}
+.buyer-invoice-row {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3);
+}
+.buyer-invoice-main {
+  display: grid;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+.buyer-invoice-main .cabinet-download {
+  margin: 0;
+}
+.buyer-invoice-amount {
+  font-size: var(--font-size-lg);
+  font-variant-numeric: tabular-nums;
+}
+.buyer-shipment-group {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  border-top: 1px solid var(--color-border);
+  padding-block: var(--space-2);
+}
+.buyer-shipment-group h3 {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-semibold);
+}
+.buyer-shipment-group h3 svg {
+  flex: none;
+  color: var(--color-primary);
+}
+.buyer-shipment-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  min-width: 0;
+}
+.buyer-shipment-date {
+  font-size: var(--font-size-sm);
+  min-width: 0;
+}
+.buyer-shipment-row p {
+  margin: 0;
+}
+@media (min-width: 800px) {
+  .buyer-status-top {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+  }
+  .buyer-invoice-main {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 220px);
+  }
+  .buyer-shipment-group {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2.5fr);
+    align-items: start;
+    column-gap: var(--space-4);
+  }
+  .buyer-shipment-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    align-items: start;
+  }
+}
+@media (max-width: 599px) {
+  .buyer-financial-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .buyer-financial-grid > div:first-child {
+    grid-column: 1/-1;
+  }
+  .buyer-compact-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.buyer-shipment-rows {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.buyer-compact-status,
+.buyer-documents-shipments {
+  padding: var(--space-3);
+  gap: var(--space-2);
+}
+.buyer-status-top h2 {
+  margin-top: var(--space-1);
+}
+.buyer-compact-steps {
+  margin: 0;
+}
+.buyer-compact-status .cabinet-buyer-next {
+  padding: var(--space-2) var(--space-3);
+}
+.buyer-invoice-main .cabinet-document-title {
+  align-items: flex-start;
+}
+.buyer-documents-shipments > .cabinet-cancelled-invoices {
+  grid-column: 1/-1;
+  margin-top: 0;
+}
+@media (min-width: 1100px) {
+  .buyer-compact-status,
+  .buyer-documents-shipments {
+    padding: var(--space-4);
+  }
+  .buyer-compact-status {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    column-gap: var(--space-4);
+  }
+  .buyer-status-top,
+  .buyer-financial-grid {
+    grid-column: 1/-1;
+  }
+  .buyer-compact-status > .cabinet-pending,
+  .buyer-compact-status > .cabinet-description {
+    margin: 0;
+  }
+  .buyer-compact-status .buyer-compact-counts {
+    align-content: center;
+    align-items: center;
+  }
+  .buyer-compact-status .buyer-compact-steps {
+    align-self: center;
+  }
+  .buyer-documents-shipments {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    column-gap: var(--space-5);
+  }
+  .buyer-documents-shipments .buyer-invoice-main {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .buyer-documents-shipments .buyer-invoice-main .cabinet-download {
+    grid-column: 1/-1;
+  }
+  .buyer-documents-shipments .buyer-shipment-group {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.75fr);
+    column-gap: var(--space-2);
+  }
+  .buyer-documents-shipments .buyer-shipment-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Accessible reflow: available width relative to actual text size. */
+.buyer-financial-grid {
+  container-type: inline-size;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.75rem), 1fr));
+}
+.buyer-financial-grid > div {
+  overflow-wrap: anywhere;
+}
+.buyer-financial-grid .cabinet-eyebrow {
+  white-space: normal;
+}
+@container (max-width: 17rem) {
+  .buyer-financial-grid > div {
+    grid-column: 1 / -1;
+  }
+}

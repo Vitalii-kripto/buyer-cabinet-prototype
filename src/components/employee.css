@@ -775,3 +775,100 @@
     scroll-padding-bottom: 0;
   }
 }
+
+/* C11: one employee workspace, no duplicated customer invoice panel. */
+.employee-overview-compact {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+.employee-status-compact,
+.employee-cost-compact {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  align-content: start;
+}
+.employee-metrics {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.employee-metrics > div {
+  display: grid;
+  gap: var(--space-1);
+  border: 0;
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+}
+.employee-metrics dt {
+  font-size: var(--font-size-sm);
+}
+.employee-metrics dd {
+  font-size: var(--font-size-sm);
+}
+.employee-documents,
+.employee-issue-tools,
+.employee-part-list,
+.employee-invoice-detail-part {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.employee-invoice-head,
+.employee-part-row {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  align-items: center;
+}
+.employee-operation-invoice {
+  background: var(--color-surface);
+  gap: var(--space-3);
+}
+.employee-part-row {
+  border-top: 1px solid var(--color-border);
+  padding-block: var(--space-2);
+}
+.employee-part-row h3 {
+  font-size: var(--font-size-sm);
+}
+.employee-part-state {
+  min-width: 0;
+}
+.employee-invoice-detail,
+.employee-separate-issue {
+  font-size: var(--font-size-sm);
+  min-width: 0;
+}
+.employee-invoice-detail summary,
+.employee-separate-issue summary {
+  cursor: pointer;
+  min-height: var(--target-min);
+  padding-block: var(--space-2);
+  color: var(--color-primary);
+}
+.employee-invoice-detail-part {
+  padding-block: var(--space-2);
+}
+.employee-item-shipped {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+  font-weight: var(--weight-semibold);
+}
+@media (min-width: 900px) {
+  .employee-overview-compact {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  }
+  .employee-invoice-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .employee-part-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr);
+  }
+}
+@media (max-width: 599px) {
+  .employee-part-row .employee-button,
+  .employee-invoice-head .employee-button {
+    width: 100%;
+  }
+}
