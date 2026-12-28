@@ -367,3 +367,20 @@
   font-size: var(--font-size-base);
   font-weight: var(--weight-semibold);
 }
+
+.positions-delivery-terms {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* In the narrow stock column, keep all three cards readable. */
+.positions-stock-grid.positions-three-stores {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (min-width: 600px) and (max-width: 1023px) {
+  .positions-card .positions-stock-grid.positions-three-stores {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

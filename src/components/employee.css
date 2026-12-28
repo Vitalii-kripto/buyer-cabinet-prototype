@@ -601,3 +601,177 @@
     scroll-padding-bottom: 0;
   }
 }
+
+/* Three-store profile: independent batches and radio cards. */
+.employee-warehouses.employee-three-stores {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.employee-warehouse-choice-grid.employee-three-stores {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.employee-warehouse[data-warehouse='fast'] {
+  background: var(--color-success-bg);
+}
+.employee-warehouse[data-warehouse='regional'] {
+  background: var(--color-surface-muted);
+}
+.employee-warehouse[data-warehouse='long'] {
+  background: #fffbeb;
+}
+@media (max-width: 1023px) {
+  .employee-warehouses.employee-three-stores {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 599px) {
+  .employee-warehouse-choice-grid.employee-three-stores {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* C8 selected invoice: distinct customer document, independent fulfillment parts. */
+.employee-selected-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  background: var(--color-surface-muted);
+}
+.employee-selected-entry > div {
+  flex: 1 1 250px;
+  min-width: 0;
+}
+.employee-selected-invoices,
+.employee-selected-parts {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.employee-selected-parts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+}
+.employee-selected-invoice {
+  background: var(--color-surface-muted);
+}
+.employee-invoice-editor {
+  width: min(900px, calc(100% - 24px));
+}
+.employee-invoice-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.employee-invoice-groups {
+  display: grid;
+  gap: var(--space-3);
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-width: 0;
+}
+.employee-invoice-groups legend {
+  margin-bottom: var(--space-2);
+}
+.employee-invoice-group {
+  display: grid;
+  gap: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  min-width: 0;
+}
+.employee-invoice-group-heading,
+.employee-invoice-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: start;
+  padding: var(--space-2);
+  min-height: 44px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.employee-invoice-group-heading {
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-sm);
+  align-items: center;
+}
+.employee-invoice-group-heading input,
+.employee-invoice-row input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--color-primary);
+  appearance: auto;
+  margin: 0;
+  align-self: start;
+}
+.employee-invoice-row {
+  border-bottom: 1px solid var(--color-border);
+}
+.employee-invoice-row:last-child {
+  border-bottom: 0;
+}
+.employee-invoice-row-info {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.employee-invoice-unavailable {
+  background: var(--color-surface-muted);
+  cursor: not-allowed;
+}
+.employee-invoice-group-total,
+.employee-invoice-line-total {
+  font-variant-numeric: tabular-nums;
+}
+.employee-invoice-total {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--color-success-bg);
+  border-radius: var(--radius-md);
+}
+@media (max-width: 599px) {
+  .employee-selected-entry .employee-button {
+    width: 100%;
+  }
+  .employee-invoice-row,
+  .employee-invoice-group-heading {
+    grid-template-columns: 22px minmax(0, 1fr);
+  }
+  .employee-invoice-line-total,
+  .employee-invoice-group-total {
+    grid-column: 2;
+  }
+  .employee-invoice-toolbar .employee-button {
+    flex: 1 1 130px;
+  }
+}
+
+.employee-invoice-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: grid;
+  gap: var(--space-2);
+  background: var(--color-surface);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+.employee-invoice-editor {
+  scroll-padding-bottom: 180px;
+}
+@media (max-height: 480px) {
+  .employee-invoice-footer {
+    position: static;
+  }
+  .employee-invoice-editor {
+    scroll-padding-bottom: 0;
+  }
+}

@@ -3,6 +3,9 @@ import process from 'node:process';
 
 export default defineConfig({
   testDir: './tests/e2e',
+  ...(process.env.BUYER_WAREHOUSE_PROFILE === 'legacy'
+    ? { grepInvert: /@three/ }
+    : { grep: /@three/ }),
   use: {
     baseURL: 'http://127.0.0.1:4173',
     browserName: 'chromium',

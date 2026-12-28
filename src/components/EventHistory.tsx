@@ -50,6 +50,38 @@ function describe(s: Snapshot, e: HistoryEntry): string {
         ' · ' +
         moneyText(e.details.totalKopecks)
       );
+    case 'selected_invoice_issued':
+      return (
+        'Единый счёт выставлен: ' +
+        e.details.number +
+        ' · ' +
+        e.details.warehouseIds.map((id) => warehouseName(s, id)).join(', ') +
+        ' · ' +
+        moneyText(e.details.totalKopecks)
+      );
+    case 'selected_payment_recorded':
+    case 'selected_invoice_cancelled':
+      return (
+        (e.type === 'selected_payment_recorded'
+          ? 'Оплата всего счёта отмечена: '
+          : 'Единый счёт отозван: ') +
+        (s.documents.find((d) => d.documentId === e.details.documentId)
+          ?.number ?? 'Счёт') +
+        ' · ' +
+        moneyText(e.details.totalKopecks)
+      );
+    case 'selected_preparation_started':
+    case 'selected_shipment_recorded':
+      return (
+        batchLabels[e.details.to] +
+        ': ' +
+        warehouseName(s, e.details.warehouseId) +
+        ' · ' +
+        (s.documents.find((d) => d.documentId === e.details.documentId)
+          ?.number ?? 'Счёт') +
+        ' · ' +
+        moneyText(e.details.totalKopecks)
+      );
     case 'workspace_reset':
       return 'Начата обработка новой заявки';
   }

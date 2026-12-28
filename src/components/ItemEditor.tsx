@@ -1,9 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { Item, Product, Snapshot, SelectionInput } from '../api';
+import type {
+  Item,
+  Product,
+  Snapshot,
+  SelectionInput,
+  WarehouseId,
+} from '../api';
 import { moneyText } from '../order-format';
+import { offerEta, allocationTerms } from '../delivery-terms';
 import {
   capacity,
+  availableWarehouses,
+  splitAvailable as canSplit,
   chooseWarehouse,
   initialSelection,
   outstanding,
@@ -58,8 +67,9 @@ export default function ItemEditor({
   const remaining = outstanding(item, fields.target);
   const releasing =
     originalDraft > 0 &&
-    parseQuantity(fields.main) === 0 &&
-    parseQuantity(fields.remote) === 0;
+    item.allocations.every(
+      (a) => parseQuantity(fields.quantities[a.warehouseId] ?? '') === 0,
+    );
   const result = validateSelection(
     item,
     releasing ? { ...fields, target: String(item.targetQuantity) } : fields,
@@ -84,8 +94,12 @@ export default function ItemEditor({
       if (node.open) node.close();
     };
   }, []);
-  function change(key: 'target' | 'main' | 'remote', value: string) {
-    setFields((prev) => ({ ...prev, [key]: value }));
+  function change(key: 'target' | WarehouseId, value: string) {
+    setFields((prev) =>
+      key === 'target'
+        ? { ...prev, target: value }
+        : { ...prev, quantities: { ...prev.quantities, [key]: value } },
+    );
     setLocalError(null);
   }
   function choose(choice: WarehouseChoice) {
@@ -121,10 +135,10 @@ export default function ItemEditor({
         'Изменение не подтверждено. Введённые данные сохранены. Проверьте актуальное состояние заявки.',
       );
   }
-  const splitAvailable =
-    capacity(item, 'main') > 0 &&
-    capacity(item, 'remote') > 0 &&
-    remaining >= 2;
+  const available = availableWarehouses(item);
+  const splitAvailable = canSplit(item, fields.target);
+  const splitLabel =
+    snapshot.warehouses.length === 2 ? 'Два склада' : 'Несколько складов';
   return (
     <dialog
       ref={dialog}
@@ -148,7 +162,7 @@ export default function ItemEditor({
           <p className="employee-reserve-choice-summary">
             {fields.choice === 'none'
               ? 'Склад не выбран'
-              : `Выбран: ${fields.choice === 'split' ? 'Два склада' : (snapshot.warehouses.find((w) => w.id === fields.choice)?.name ?? '—')}`}
+              : `Выбран: ${fields.choice === 'split' ? splitLabel : (snapshot.warehouses.find((w) => w.id === fields.choice)?.name ?? '—')}`}
           </p>
         </header>
         <div className="employee-product-readonly">
@@ -163,6 +177,7 @@ export default function ItemEditor({
           {product.syntheticOffer && (
             <p className="employee-muted">
               Цена и предложение из складского каталога, не из исходной заявки.
+              Срок в исходной заявке не указан.
             </p>
           )}
         </div>
@@ -183,7 +198,12 @@ export default function ItemEditor({
         </label>
         <fieldset disabled={locked} className="employee-warehouse-options">
           <legend>Выберите склад</legend>
-          <div className="employee-warehouse-choice-grid">
+          <div
+            className={
+              'employee-warehouse-choice-grid' +
+              (snapshot.warehouses.length === 3 ? ' employee-three-stores' : '')
+            }
+          >
             {snapshot.warehouses.map((w) => {
               const stock = item.allocations.find(
                 (a) => a.warehouseId === w.id,
@@ -225,9 +245,30 @@ export default function ItemEditor({
                       Ваш резерв: {stock?.draft} · Можно зарезервировать: {max}
                     </span>
                   )}
-                  <span className="employee-muted">
-                    {w.leadBusinessDays} раб. дн. после оплаты
-                  </span>
+                  {!unavailable && (
+                    <span className="employee-muted">
+                      Новый резерв: {offerEta(product.id)}
+                      {product.syntheticOffer ? ' (учебный срок)' : ''}
+                    </span>
+                  )}
+                  {allocationTerms(item, w.id, snapshot.documents)
+                    .filter((term) =>
+                      snapshot.documents.some(
+                        (d) =>
+                          d.stage !== 'cancelled' &&
+                          d.lines.some(
+                            (l) =>
+                              l.id === item.id &&
+                              l.warehouseId === w.id &&
+                              l.shippingEta === term,
+                          ),
+                      ),
+                    )
+                    .map((term) => (
+                      <span key={term} className="employee-muted">
+                        По счёту: {term}
+                      </span>
+                    ))}
                   {unavailable ? (
                     <span className="employee-choice-note">
                       Нет свободного остатка
@@ -256,42 +297,47 @@ export default function ItemEditor({
                   checked={fields.choice === 'split'}
                   disabled={!splitAvailable}
                   onChange={() => choose('split')}
-                  aria-label="Два склада"
+                  aria-label={splitLabel}
                 />
-                <strong>Два склада</strong>
+                <strong>{splitLabel}</strong>
               </span>
               <span className="employee-muted">
-                Распределить количество между основным и удалённым складом
+                Распределить количество между доступными складами
               </span>
             </label>
           )}
-          {capacity(item, 'main') === 0 && capacity(item, 'remote') === 0 && (
+          {available.length === 0 && (
             <p className="employee-warning">
-              Нет свободного остатка на обоих складах. Резервирование
-              недоступно.
+              Нет свободного остатка на складах. Резервирование недоступно.
             </p>
           )}
         </fieldset>
         <fieldset disabled={locked} className="employee-editor-fields">
           {fields.choice === 'split' ? (
-            (['main', 'remote'] as const).map((id) => (
-              <label className="employee-field" key={id}>
-                Резерв — {snapshot.warehouses.find((w) => w.id === id)?.name}
-                <input
-                  inputMode="numeric"
-                  value={fields[id]}
-                  onChange={(e) => change(id, e.target.value)}
-                />
-              </label>
-            ))
+            item.allocations
+              .filter(
+                (a) =>
+                  capacity(item, a.warehouseId) > 0 ||
+                  parseQuantity(fields.quantities[a.warehouseId] ?? '') > 0,
+              )
+              .map(({ warehouseId: id }) => (
+                <label className="employee-field" key={id}>
+                  Резерв — {snapshot.warehouses.find((w) => w.id === id)?.name}
+                  <input
+                    inputMode="numeric"
+                    value={fields.quantities[id] ?? ''}
+                    onChange={(e) => change(id, e.target.value)}
+                  />
+                </label>
+              ))
           ) : fields.choice !== 'none' ? (
             <label className="employee-field employee-field-wide">
               Количество для резерва
               <input
                 inputMode="numeric"
-                value={fields[fields.choice]}
+                value={fields.quantities[fields.choice] ?? ''}
                 onChange={(e) =>
-                  change(fields.choice as 'main' | 'remote', e.target.value)
+                  change(fields.choice as WarehouseId, e.target.value)
                 }
               />
             </label>

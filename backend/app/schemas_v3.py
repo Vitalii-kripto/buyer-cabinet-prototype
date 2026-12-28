@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .schemas import Payer, Nonnegative, CreateSession
 from .schemas_v2 import Revision, AdvanceV2, StageV2
 
-WarehouseId = Literal["main", "remote"]
+WarehouseId = Literal["main", "remote", "fast", "regional", "long"]
 Qty = Annotated[int, Field(strict=True, ge=1, le=1_000_000)]
 DraftQty = Annotated[int, Field(strict=True, ge=0, le=1_000_000)]
 BatchStage = Literal["invoiced","paid","preparing","shipped","cancelled"]
@@ -18,7 +18,7 @@ class Allocation(BaseModel):
 class Selection(Revision):
     targetQuantity: Qty
     excluded: Annotated[bool, Field(strict=True)] = False
-    allocations: Annotated[list[Allocation], Field(max_length=2)]
+    allocations: Annotated[list[Allocation], Field(max_length=3)]
 
     @model_validator(mode="after")
     def unique(self):
@@ -31,7 +31,22 @@ class Selection(Revision):
 class Issue(Revision):
     warehouseId: WarehouseId
 
+class SelectedKey(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    productId: Annotated[int, Field(strict=True, ge=1, le=10)]
+    warehouseId: WarehouseId
+
+class IssueSelected(Revision):
+    items: Annotated[list[SelectedKey], Field(min_length=1, max_length=30)]
+
+    @model_validator(mode="after")
+    def unique(self):
+        if len({(i.productId,i.warehouseId) for i in self.items})!=len(self.items):
+            raise ValueError("Duplicate selected row")
+        return self
+
 class BatchAction(AdvanceV2):
+    warehouseId: WarehouseId | None = None
     action: Literal["pay","prepare","ship","cancel"]
 
 class Reset(AdvanceV2):
@@ -99,6 +114,7 @@ class InvoiceLine(BaseModel):
     leadBusinessDays: int
 
 class Batch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     documentId: str
     number: str
     filename: str
@@ -115,6 +131,23 @@ class Batch(BaseModel):
     totalKopecks: int
     sha256: str
     lines: list[InvoiceLine]
+
+class SelectedPart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    warehouseId: WarehouseId
+    stage: BatchStage
+    paidAt: datetime | None
+    preparingAt: datetime | None
+    shippedAt: datetime | None
+    cancelledAt: datetime | None
+    plannedDate: date | None
+    totalKopecks: int
+
+class SelectedInvoice(Batch):
+    model_config = ConfigDict(extra="forbid")
+    warehouseId: None
+    stage: Literal["invoiced","paid","preparing","partially_shipped","shipped","cancelled"]
+    parts: Annotated[list[SelectedPart], Field(min_length=1,max_length=3)]
 
 class Movement(BaseModel):
     id: str
@@ -168,7 +201,8 @@ class SnapshotV3(BaseModel):
     endedAt: datetime | None
     warehouses: list[Warehouse]
     catalogue: list[Product]
-    documents: list[Batch]
+    invoiceSelectionAvailable: bool = False
+    documents: list[Batch | SelectedInvoice]
     view: Summary
     history: list[Event]
     movements: list[Movement]

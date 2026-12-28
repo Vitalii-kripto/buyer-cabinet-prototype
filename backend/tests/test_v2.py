@@ -31,7 +31,7 @@ PDF_SHA = "2ef1a0789df8505bd1e3615409a79b0af3f1978f07ba7931021730a383d8c7fd"
 @pytest.fixture
 def client():
     url = make_url(os.environ["DATABASE_URL"])
-    assert (url.host, url.port) == ("127.0.0.1", 55432) and url.database in ("buyer_cabinet_c4_dev1", "buyer_cabinet_test", "buyer_cabinet_c5_dev1"), "Refusing to test outside isolated databases"
+    assert (url.host, url.port) == ("127.0.0.1", 55432) and url.database in ("buyer_cabinet_c4_dev1", "buyer_cabinet_test", "buyer_cabinet_c5_dev1", "buyer_cabinet_c7_dev1","buyer_cabinet_c8_dev1","buyer_cabinet_c8_compat"), "Refusing to test outside isolated databases"
     with TestClient(app) as c:
         yield c
 
@@ -379,7 +379,7 @@ def test_multipage_pdf_and_immutable_database_payload(client):
     count=extract_and_compare(data,snap)
     assert count>=3
     assert hashlib.sha256(data).hexdigest()==snap["invoice"]["sha256"]
-    evidence=ROOT/".local"/"c4-pdf-evidence"
+    evidence=ROOT/".local"/("c8-regression-v2-pdf" if "buyer_cabinet_c8_" in make_url(os.environ["DATABASE_URL"]).database else "c4-pdf-evidence")
     evidence.mkdir(parents=True,exist_ok=True)
     (evidence/"multipage.pdf").write_bytes(data)
     (evidence/"multipage-extracted.txt").write_text("\n".join(p.extract_text() for p in PdfReader(io.BytesIO(data)).pages),encoding="utf-8")

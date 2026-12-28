@@ -1,11 +1,38 @@
 import { describe, it, expect } from 'vitest';
 import type { Item } from '../api';
 import {
-  initialSelection,
-  chooseWarehouse,
-  validateSelection,
+  initialSelection as initial,
+  chooseWarehouse as choose,
+  validateSelection as validate,
 } from './employee-selection';
-import type { SelectionFields } from './employee-selection';
+import type { SelectionFields, WarehouseChoice } from './employee-selection';
+type LegacyFields = {
+  target: string;
+  main: string;
+  remote: string;
+  choice: WarehouseChoice;
+};
+const toFields = ({
+  target,
+  main,
+  remote,
+  choice,
+}: LegacyFields): SelectionFields => ({
+  target,
+  choice,
+  quantities: { main, remote },
+});
+const fromFields = (f: SelectionFields): LegacyFields => ({
+  target: f.target,
+  choice: f.choice,
+  main: f.quantities.main ?? '',
+  remote: f.quantities.remote ?? '',
+});
+const initialSelection = (i: Item) => fromFields(initial(i));
+const chooseWarehouse = (i: Item, f: LegacyFields, c: WarehouseChoice) =>
+  fromFields(choose(i, toFields(f), c));
+const validateSelection = (i: Item, f: LegacyFields) =>
+  validate(i, toFields(f));
 const item: Item = {
   id: 1,
   sourceId: 1,
@@ -49,7 +76,7 @@ const item: Item = {
     },
   ],
 };
-const fields: SelectionFields = {
+const fields: LegacyFields = {
   target: '8',
   main: '8',
   remote: '0',
@@ -236,4 +263,113 @@ describe('reservation card', () => {
     (main) =>
       expect(validateSelection(item, { ...fields, main }).error).toBeTruthy(),
   );
+});
+
+describe('three warehouse profile', () => {
+  const ids = ['fast', 'regional', 'long'] as const;
+  const three = (
+    assigned: (typeof ids)[number],
+    target = 8,
+    stock = 30,
+    draft = 0,
+    issued = 0,
+  ): Item => ({
+    ...withoutDraft(),
+    targetQuantity: target,
+    invoicedQuantity: issued,
+    allocations: ids.map((warehouseId) => ({
+      warehouseId,
+      onHand: warehouseId === assigned ? stock : 0,
+      reserved: warehouseId === assigned ? draft : 0,
+      available: warehouseId === assigned ? stock - draft : 0,
+      draft: warehouseId === assigned ? draft : 0,
+      committed: 0,
+      shipped: 0,
+    })),
+  });
+  it.each(ids)('defaults to actual assigned warehouse %s', (id) => {
+    const i = three(id),
+      f = initial(i);
+    expect(f.choice).toBe(id);
+    expect(validate(i, f).input?.allocations).toEqual([
+      { warehouseId: id, quantity: 8 },
+    ]);
+    expect(Object.keys(f.quantities)).toEqual(ids);
+  });
+  it.each(ids)('preserves existing draft on %s', (id) => {
+    const i = three(id, 8, 30, 3);
+    const f = initial(i);
+    expect(f.choice).toBe(id);
+    expect(f.quantities[id]).toBe('3');
+    expect(validate(i, f).input?.allocations).toEqual([
+      { warehouseId: id, quantity: 3 },
+    ]);
+  });
+  it('does not fabricate split when only regional has capacity', () => {
+    const i = three('regional');
+    const f = initial(i);
+    expect(choose(i, f, 'split').choice).toBe('none');
+    expect(validate(i, { ...f, choice: 'split' }).error).toBeTruthy();
+  });
+  it('rejects wrong profile store', () => {
+    const i = three('fast');
+    const f = initial(i);
+    expect(
+      validate(i, {
+        ...f,
+        choice: 'main',
+        quantities: { ...f.quantities, main: '1' },
+      }).error,
+    ).toBeTruthy();
+  });
+  it('rejects zero-capacity store', () => {
+    const i = three('long');
+    const f = initial(i);
+    expect(choose(i, f, 'fast').choice).toBe('none');
+    expect(
+      validate(i, {
+        ...f,
+        choice: 'fast',
+        quantities: { fast: '8', regional: '0', long: '0' },
+      }).error,
+    ).toBeTruthy();
+  });
+  it('partial long reserve bounded by stock', () => {
+    const i = three('long', 40, 30);
+    expect(validate(i, initial(i)).input?.allocations).toEqual([
+      { warehouseId: 'long', quantity: 30 },
+    ]);
+  });
+  it('empty stock gives no selected warehouse', () => {
+    const i = three('regional', 8, 0);
+    expect(initial(i).choice).toBe('none');
+  });
+  it('release regional sends zero allocations, same target', () => {
+    const i = three('regional', 8, 30, 8);
+    expect(validate(i, choose(i, initial(i), 'none')).input).toEqual({
+      targetQuantity: 8,
+      excluded: false,
+      allocations: [],
+    });
+  });
+  it('rejects missing profile quantity', () => {
+    const i = three('fast');
+    expect(
+      validate(i, { ...initial(i), quantities: { fast: '8' } }).error,
+    ).toBeTruthy();
+  });
+  it('cannot re-reserve committed units', () => {
+    const i = three('regional', 8, 30, 0, 7);
+    expect(validate(i, initial(i)).input?.allocations).toEqual([
+      { warehouseId: 'regional', quantity: 1 },
+    ]);
+  });
+  it('does not re-include historical exclusion without positive reserve', () => {
+    const i = { ...three('long'), excluded: true };
+    expect(initial(i).choice).toBe('none');
+    expect(validate(i, initial(i)).input?.excluded).toBe(true);
+    expect(validate(i, choose(i, initial(i), 'long')).input?.excluded).toBe(
+      false,
+    );
+  });
 });

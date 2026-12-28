@@ -47,13 +47,31 @@ jobs:
       - working-directory: backend
         run: |
           python -m pip install -r requirements-dev.txt
-          python -m alembic upgrade head
+          python -m alembic upgrade 0003
           python -m app.seed
-          python -m pytest -q
+          python -m pytest -q tests/test_api.py tests/test_v2.py tests/test_v3.py tests/test_v3_c7.py::test_c7_creation_matches_actual_schema
       - run: npx playwright install chromium --only-shell --with-deps
-      - name: Browser acceptance with PostgreSQL
+      - name: Legacy browser acceptance (0003)
+        env:
+          BUYER_WAREHOUSE_PROFILE: legacy
         run: |
           (cd backend && python -m uvicorn app.main:app --host 127.0.0.1 --port 8003) > /tmp/buyer-api.log 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8003/api/v3/health; then break; fi
+            sleep 1
+          done
+          curl --fail http://127.0.0.1:8003/api/v3/health
+          npm run test:e2e
+      - name: Upgrade and test three-warehouse and selected-invoice schemas (0004/0005)
+        working-directory: backend
+        run: |
+          python -m alembic upgrade head
+          python -m pytest -q
+      - name: Three-warehouse and selected-invoice browser acceptance (0005)
+        run: |
+          (cd backend && python -m uvicorn app.main:app --host 127.0.0.1 --port 8003) > /tmp/buyer-api-c7.log 2>&1 &
           api_pid=$!
           trap 'kill "$api_pid" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do

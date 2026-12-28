@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import type { Item, Product, Warehouse } from '../api';
+import type { Item, Product, Warehouse, Document, WarehouseId } from '../api';
+import { sourceEta, offerEta, allocationTerms } from '../delivery-terms';
 import { moneyText } from '../order-format';
 import './positions.css';
 type Props = {
@@ -7,6 +8,7 @@ type Props = {
   renderActions?: (item: Item) => ReactNode;
   catalogue?: readonly Product[];
   warehouses?: readonly Warehouse[];
+  documents?: readonly Document[];
 };
 function Quantity({ item: i, employee }: { item: Item; employee: boolean }) {
   if (!employee) {
@@ -106,6 +108,7 @@ function ProductInfo({
           Цена каталога: {moneyText(p.unitPriceKopecks)} / {p.unit}
         </p>
       )}
+      {!p && price === null && <p className="positions-muted">Цена: —</p>}
       {!p && price !== null && (
         <p className="positions-money">
           Цена: {moneyText(price)} / {i.unit}
@@ -118,24 +121,96 @@ function ProductInfo({
     </div>
   );
 }
+function PotentialTerm({ item }: { item: Item }) {
+  const source = sourceEta(item.id);
+  if (item.id === 10)
+    return (
+      <p className="positions-muted">
+        Срок в исходной заявке не указан. Возможная отгрузка:{' '}
+        {offerEta(item.id)} (учебный срок)
+      </p>
+    );
+  return (
+    <p className="positions-muted">
+      {source ? 'Срок по исходным данным: ' + source : 'Срок уточняется'}
+    </p>
+  );
+}
+
+function AllocatedTerms({
+  item,
+  warehouseId,
+  documents,
+}: {
+  item: Item;
+  warehouseId: WarehouseId;
+  documents: readonly Document[];
+}) {
+  const terms = allocationTerms(item, warehouseId, documents);
+  const draft =
+    item.allocations.find((a) => a.warehouseId === warehouseId)?.draft ?? 0;
+  const draftTerm = offerEta(item.id);
+  const issued = documents.some(
+    (d) =>
+      d.stage !== 'cancelled' &&
+      d.lines.some((l) => l.id === item.id && l.warehouseId === warehouseId),
+  );
+  return (
+    <div className="positions-delivery-terms">
+      {terms.map((term) => (
+        <p key={term} className="positions-muted">
+          {draft > 0 && term === draftTerm
+            ? issued &&
+              documents.some(
+                (d) =>
+                  d.stage !== 'cancelled' &&
+                  d.lines.some(
+                    (l) =>
+                      l.id === item.id &&
+                      l.warehouseId === warehouseId &&
+                      l.shippingEta === term,
+                  ),
+              )
+              ? 'Резерв и счёт: '
+              : 'Резерв: '
+            : 'По счёту: '}
+          {term}
+        </p>
+      ))}
+    </div>
+  );
+}
 function Stock({
   item: i,
   warehouses,
+  documents,
 }: {
   item: Item;
   warehouses: readonly Warehouse[];
+  documents: readonly Document[];
 }) {
   return (
-    <div className="positions-stock-grid">
+    <div
+      className={
+        'positions-stock-grid' +
+        (warehouses.length === 3 ? ' positions-three-stores' : '')
+      }
+    >
       {warehouses.map((w) => {
         const s = i.allocations.find((a) => a.warehouseId === w.id);
         if (!s) return null;
         return (
           <div key={w.id} className="positions-stock" data-warehouse={w.id}>
             <strong>{w.name}</strong>
-            <p className="positions-muted">
-              {w.leadBusinessDays} раб. дн. после оплаты
-            </p>
+            {s.draft + s.committed + s.shipped > 0 ? (
+              <AllocatedTerms
+                item={i}
+                warehouseId={w.id}
+                documents={documents}
+              />
+            ) : s.available > 0 && !i.excluded ? (
+              <PotentialTerm item={i} />
+            ) : null}
             <dl className="positions-quantities">
               <div>
                 <dt>На складе</dt>
@@ -171,39 +246,42 @@ function Stock({
 function Delivery({
   item: i,
   warehouses,
+  documents,
 }: {
   item: Item;
   warehouses: readonly Warehouse[];
+  documents: readonly Document[];
 }) {
   const selected = i.allocations.filter(
     (a) => a.draft + a.committed + a.shipped > 0,
   );
   const name = (id: string) =>
     warehouses.find((w) => w.id === id)?.name ??
-    (id === 'main' ? 'Основной склад' : 'Удалённый склад');
-  const lead = (id: string) =>
-    warehouses.find((w) => w.id === id)?.leadBusinessDays;
+    (id === 'main' || id === 'fast'
+      ? 'Основной склад'
+      : id === 'regional'
+        ? 'Региональный склад'
+        : 'Удалённый склад');
   if (!selected.length) {
     if (i.excluded) return <p className="positions-muted">Остаток исключён</p>;
     const available = i.allocations.filter((a) => a.available > 0);
     const remoteOnly =
-      available.length === 1 && available[0].warehouseId === 'remote';
+      available.length === 1 &&
+      ['remote', 'long'].includes(available[0].warehouseId);
     return (
       <div className="positions-delivery-groups">
         <p className="positions-muted">
           {remoteOnly ? 'На основном складе нет в наличии' : 'Ожидает подбора'}
         </p>
         {available.map((a) => (
-          <div key={a.warehouseId}>
-            <strong>{name(a.warehouseId)}</strong>
-            <p className="positions-muted">
-              Возможная поставка: {lead(a.warehouseId) ?? '—'} раб. дн. после
-              оплаты
-            </p>
-          </div>
+          <strong key={a.warehouseId}>{name(a.warehouseId)}</strong>
         ))}
-        {!available.length && (
-          <p className="positions-muted">Срок уточняется</p>
+        {available.length > 0 ? (
+          <PotentialTerm item={i} />
+        ) : (
+          <p className="positions-muted">
+            Нет доступного остатка. Срок уточняется.
+          </p>
         )}
       </div>
     );
@@ -217,9 +295,11 @@ function Delivery({
             Выбрано: {a.draft + a.committed + a.shipped} {i.unit} · Отгружено:{' '}
             {a.shipped}
           </p>
-          <p className="positions-muted">
-            {lead(a.warehouseId) ?? '—'} раб. дн. после оплаты
-          </p>
+          <AllocatedTerms
+            item={i}
+            warehouseId={a.warehouseId}
+            documents={documents}
+          />
         </div>
       ))}
     </div>
@@ -230,8 +310,10 @@ export default function Positions({
   renderActions,
   catalogue,
   warehouses,
+  documents = [],
 }: Props) {
   const employee = !!catalogue && !!warehouses;
+  const excluded = items.filter((i) => i.status === 'excluded').length;
   const heading = employee ? 'Складской каталог' : 'Товарные позиции';
   const product = (i: Item) => catalogue?.find((p) => p.id === i.id);
   const sum = (i: Item) =>
@@ -243,8 +325,8 @@ export default function Positions({
         <p>
           Позиций: {items.length} · Подобрано:{' '}
           {items.filter((i) => i.status === 'matched').length} · В подборе:{' '}
-          {items.filter((i) => i.status === 'pending').length} · Исключено:{' '}
-          {items.filter((i) => i.status === 'excluded').length}
+          {items.filter((i) => i.status === 'pending').length}
+          {(employee || excluded > 0) && ' · Исключено: ' + excluded}
         </p>
       </div>
       {items.length === 0 ? (
@@ -297,9 +379,17 @@ export default function Positions({
                     </td>
                     <td>
                       {employee ? (
-                        <Stock item={i} warehouses={warehouses!} />
+                        <Stock
+                          item={i}
+                          warehouses={warehouses!}
+                          documents={documents}
+                        />
                       ) : (
-                        <Delivery item={i} warehouses={warehouses ?? []} />
+                        <Delivery
+                          item={i}
+                          warehouses={warehouses ?? []}
+                          documents={documents}
+                        />
                       )}
                     </td>
                     <td className="positions-total">{sum(i)}</td>
@@ -319,9 +409,17 @@ export default function Positions({
                 <ProductInfo item={i} product={product(i)} />
                 <Quantity item={i} employee={employee} />
                 {employee ? (
-                  <Stock item={i} warehouses={warehouses!} />
+                  <Stock
+                    item={i}
+                    warehouses={warehouses!}
+                    documents={documents}
+                  />
                 ) : (
-                  <Delivery item={i} warehouses={warehouses ?? []} />
+                  <Delivery
+                    item={i}
+                    warehouses={warehouses ?? []}
+                    documents={documents}
+                  />
                 )}
                 <p className="positions-total">Сумма выбранного: {sum(i)}</p>
                 {renderActions && (

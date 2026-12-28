@@ -5,6 +5,7 @@ import {
   startSelection,
   selectProduct,
   issueInvoice,
+  issueSelectedInvoice,
   batchAction,
   downloadInvoice,
   getSession,
@@ -15,7 +16,9 @@ import type {
   WarehouseId,
   BatchAction,
   Document,
+  InvoiceSelectionItem,
 } from './api';
+import { documentParts, warehouseOccupied } from './types';
 import {
   openWorkspace,
   rawWorkspace,
@@ -47,7 +50,9 @@ const unavailable = (e: unknown) =>
   e instanceof ApiError &&
   (e.status === 401 ||
     (e.status === 404 &&
-      !['ITEM_NOT_FOUND', 'DOCUMENT_NOT_FOUND'].includes(e.code)));
+      !['ITEM_NOT_FOUND', 'DOCUMENT_NOT_FOUND', 'FEATURE_UNAVAILABLE'].includes(
+        e.code,
+      )));
 const workspaceMessage = (e: unknown) =>
   e instanceof WorkspaceError
     ? e.kind === 'unsupported'
@@ -359,12 +364,43 @@ function OrderWorkspace({
       setSyncWarning(!publishRevision(credentials.sessionId, next.revision));
   }
   function accept(next: Snapshot) {
+    const previous = snapshotRef.current;
+    if (
+      previous &&
+      (next.sessionId !== previous.sessionId ||
+        JSON.stringify(next.warehouses) !== JSON.stringify(previous.warehouses))
+    )
+      throw new ApiError(409, 'STALE_RESPONSE');
+    if (
+      previous &&
+      (next.revision < previous.revision ||
+        previous.history.some(
+          (e, i) => JSON.stringify(e) !== JSON.stringify(next.history[i]),
+        ) ||
+        previous.movements.some(
+          (m, i) => JSON.stringify(m) !== JSON.stringify(next.movements[i]),
+        ) ||
+        previous.documents.some((d) => {
+          const n = next.documents.find((x) => x.documentId === d.documentId);
+          return (
+            !n ||
+            n.sha256 !== d.sha256 ||
+            n.number !== d.number ||
+            n.filename !== d.filename ||
+            n.issuedAt !== d.issuedAt ||
+            n.revision !== d.revision ||
+            n.warehouseId !== d.warehouseId ||
+            n.totalKopecks !== d.totalKopecks ||
+            JSON.stringify(n.lines) !== JSON.stringify(d.lines)
+          );
+        }))
+    )
+      throw new ApiError(409, 'STALE_RESPONSE');
     if (next.endedAt) {
       announce(next);
       expireRef.current();
       return;
     }
-    const previous = snapshotRef.current;
     if (
       previous &&
       (next.revision < previous.revision ||
@@ -649,11 +685,7 @@ function OrderWorkspace({
       !before.view.items.some((i) =>
         i.allocations.some((a) => a.warehouseId === warehouseId && a.draft > 0),
       ) ||
-      before.documents.some(
-        (d) =>
-          d.warehouseId === warehouseId &&
-          ['invoiced', 'paid', 'preparing'].includes(d.stage),
-      ) ||
+      warehouseOccupied(before.documents, warehouseId) ||
       writeRef.current ||
       staleRef.current ||
       resetRef.current ||
@@ -686,7 +718,94 @@ function OrderWorkspace({
       },
     );
   }
-  function onBatchAction(documentId: string, action: BatchAction) {
+  async function onIssueSelected(
+    items: InvoiceSelectionItem[],
+    expectedRevision: number,
+  ): Promise<boolean> {
+    const before = snapshotRef.current;
+    if (
+      !before ||
+      !before.invoiceSelectionAvailable ||
+      before.stage === 'received' ||
+      !items.length ||
+      items.length > 30 ||
+      writeRef.current ||
+      staleRef.current ||
+      resetRef.current ||
+      denied ||
+      !valid()
+    )
+      return false;
+    if (before.revision !== expectedRevision) {
+      markStale(
+        'Заявка изменилась. Проверьте состав счёта после обновления данных.',
+      );
+      return false;
+    }
+    const keys = new Set(items.map((i) => i.productId + ':' + i.warehouseId));
+    if (
+      keys.size !== items.length ||
+      items.some(
+        (k) =>
+          warehouseOccupied(before.documents, k.warehouseId) ||
+          !before.view.items
+            .find((i) => i.id === k.productId)
+            ?.allocations.some(
+              (a) => a.warehouseId === k.warehouseId && a.draft > 0,
+            ),
+      )
+    )
+      return false;
+    if (!window.confirm('Выставить один учебный счёт на выбранные позиции?'))
+      return false;
+    return mutate(
+      expectedRevision,
+      (s, signal) =>
+        issueSelectedInvoice(
+          credentials.sessionId,
+          credentials.employeeToken,
+          items,
+          s.revision,
+          signal,
+        ),
+      (s, n) => {
+        const e = n.history.at(-1);
+        if (e?.type !== 'selected_invoice_issued') return false;
+        const d = n.documents.find(
+          (d) => d.documentId === e.details.documentId,
+        );
+        return (
+          !!d &&
+          d.warehouseId === null &&
+          d.lines.length === keys.size &&
+          d.lines.every(
+            (l) =>
+              keys.has(l.id + ':' + l.warehouseId) &&
+              l.quantity ===
+                s.view.items
+                  .find((i) => i.id === l.id)
+                  ?.allocations.find((a) => a.warehouseId === l.warehouseId)
+                  ?.draft,
+          ) &&
+          s.view.items.every((i) =>
+            i.allocations.every(
+              (a) =>
+                n.view.items
+                  .find((j) => j.id === i.id)
+                  ?.allocations.find((b) => b.warehouseId === a.warehouseId)
+                  ?.draft ===
+                (keys.has(i.id + ':' + a.warehouseId) ? 0 : a.draft),
+            ),
+          )
+        );
+      },
+    );
+  }
+  function onBatchAction(
+    documentId: string,
+    action: BatchAction,
+    warehouseId?: WarehouseId,
+  ) {
     const before = snapshotRef.current,
       d = before?.documents.find((x) => x.documentId === documentId);
     const expected = {
@@ -704,7 +823,6 @@ function OrderWorkspace({
     if (
       !before ||
       !d ||
-      d.stage !== expected[action] ||
       writeRef.current ||
       staleRef.current ||
       resetRef.current ||
@@ -712,11 +830,23 @@ function OrderWorkspace({
       !valid()
     )
       return;
+    const selected = d.warehouseId === null,
+      perPart = selected && (action === 'prepare' || action === 'ship');
+    if (
+      perPart
+        ? !warehouseId ||
+          !documentParts(d).some(
+            (p) =>
+              p.warehouseId === warehouseId && p.stage === expected[action],
+          )
+        : warehouseId !== undefined || d.stage !== expected[action]
+    )
+      return;
     const message = {
-      pay: 'Подтвердить оплату счёта? Реальный платёж не выполняется.',
+      pay: 'Подтвердить оплату всего счёта? Реальный платёж не выполняется.',
       prepare: null,
       ship: 'Отметить отгрузку партии? Реальная отгрузка не выполняется.',
-      cancel: 'Отозвать неоплаченный счёт? Резерв будет освобождён.',
+      cancel: 'Отозвать весь неоплаченный счёт? Его резервы будут освобождены.',
     }[action];
     if (message && !window.confirm(message)) return;
     void mutate(
@@ -730,10 +860,31 @@ function OrderWorkspace({
           s.revision,
           message !== null,
           signal,
+          warehouseId,
         ),
-      (_s, n) =>
-        n.documents.find((x) => x.documentId === documentId)?.stage ===
-        destination[action],
+      (_s, n) => {
+        const result = n.documents.find((x) => x.documentId === documentId),
+          e = n.history.at(-1);
+        const types = {
+          pay: 'payment_recorded',
+          prepare: 'preparation_started',
+          ship: 'shipment_recorded',
+          cancel: 'invoice_cancelled',
+        };
+        return (
+          !!result &&
+          e?.type === (selected ? 'selected_' : '') + types[action] &&
+          'documentId' in e.details &&
+          e.details.documentId === documentId &&
+          (perPart
+            ? documentParts(result).some(
+                (p) =>
+                  p.warehouseId === warehouseId &&
+                  p.stage === destination[action],
+              )
+            : result.stage === destination[action])
+        );
+      },
     );
   }
   async function download(invoice: Document) {
@@ -877,6 +1028,7 @@ function OrderWorkspace({
             }}
             onSelect={onSelect}
             onIssue={onIssue}
+            onIssueSelected={onIssueSelected}
             onBatchAction={onBatchAction}
             invoicePanel={invoicePanel}
           />
@@ -906,6 +1058,7 @@ function OrderWorkspace({
             <Positions
               items={snapshot.view.items}
               warehouses={snapshot.warehouses}
+              documents={snapshot.documents}
             />
             <PayerDetails payer={snapshot.payer} />
             <EventHistory snapshot={snapshot} />

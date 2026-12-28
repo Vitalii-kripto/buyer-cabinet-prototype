@@ -164,7 +164,7 @@ warehouses = Table(
     Column("id", String(16), primary_key=True),
     Column("name", Text, nullable=False),
     Column("lead_business_days", Integer, nullable=False),
-    CheckConstraint("(id='main' AND lead_business_days=1) OR (id='remote' AND lead_business_days=5)", name="v3_warehouse_identity"),
+    CheckConstraint("(id='main' AND lead_business_days=1) OR (id='remote' AND lead_business_days=5) OR (id='fast' AND lead_business_days=3) OR (id='regional' AND lead_business_days=7) OR (id='long' AND lead_business_days=10)", name="v3_warehouse_identity"),
 )
 catalogue = Table(
     "v3_catalogue", metadata,
@@ -255,3 +255,36 @@ movements = Table(
     CheckConstraint("quantity>0 AND revision>=0 AND type IN ('reserve','release','commit','ship','reset_release')", name="v3_movement_values"),
 )
 Index("ix_v3_movements_session", movements.c.session_id, movements.c.revision)
+
+# C8: one customer document, independent fulfillment parts; no duplicate amounts.
+selected_invoices = Table(
+    "v3_selected_invoices", metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("session_id", Uuid, ForeignKey("v3_workspaces.session_id", ondelete="CASCADE"), nullable=False),
+    Column("number", String(80), nullable=False, unique=True),
+    Column("revision", Integer, nullable=False),
+    Column("issued_at", DateTime(timezone=True), nullable=False),
+    Column("paid_at", DateTime(timezone=True)),
+    Column("cancelled_at", DateTime(timezone=True)),
+    Column("payer", JSONB, nullable=False),
+    Column("lines", JSONB, nullable=False),
+    Column("total_kopecks", BigInteger, nullable=False),
+    Column("pdf", LargeBinary, nullable=False),
+    Column("sha256", String(64), nullable=False),
+    UniqueConstraint("session_id", "revision", name="v3_selected_revision"),
+    CheckConstraint("revision>0 AND total_kopecks BETWEEN 1 AND 9007199254740991 AND jsonb_typeof(lines)='array' AND jsonb_array_length(lines) BETWEEN 1 AND 30", name="v3_selected_amount"),
+    CheckConstraint("(paid_at IS NULL OR paid_at>=issued_at) AND (cancelled_at IS NULL OR cancelled_at>=issued_at) AND (paid_at IS NULL OR cancelled_at IS NULL)", name="v3_selected_lifecycle"),
+)
+selected_parts = Table(
+    "v3_selected_parts", metadata,
+    Column("invoice_id", Uuid, ForeignKey("v3_selected_invoices.id", ondelete="CASCADE"), primary_key=True),
+    Column("warehouse_id", String(16), ForeignKey("v3_warehouses.id"), primary_key=True),
+    Column("stage", String(16), nullable=False),
+    Column("paid_at", DateTime(timezone=True)),
+    Column("preparing_at", DateTime(timezone=True)),
+    Column("shipped_at", DateTime(timezone=True)),
+    Column("cancelled_at", DateTime(timezone=True)),
+    Column("planned_date", Date),
+    CheckConstraint("(stage='invoiced' AND paid_at IS NULL AND preparing_at IS NULL AND shipped_at IS NULL AND cancelled_at IS NULL AND planned_date IS NULL) OR (stage='paid' AND paid_at IS NOT NULL AND planned_date IS NOT NULL AND preparing_at IS NULL AND shipped_at IS NULL AND cancelled_at IS NULL) OR (stage='preparing' AND paid_at IS NOT NULL AND planned_date IS NOT NULL AND preparing_at IS NOT NULL AND shipped_at IS NULL AND cancelled_at IS NULL) OR (stage='shipped' AND paid_at IS NOT NULL AND planned_date IS NOT NULL AND preparing_at IS NOT NULL AND shipped_at IS NOT NULL AND cancelled_at IS NULL) OR (stage='cancelled' AND cancelled_at IS NOT NULL AND paid_at IS NULL AND preparing_at IS NULL AND shipped_at IS NULL AND planned_date IS NULL)", name="v3_selected_part_lifecycle"),
+    CheckConstraint("(preparing_at IS NULL OR preparing_at>=paid_at) AND (shipped_at IS NULL OR shipped_at>=preparing_at)", name="v3_selected_part_time"),
+)

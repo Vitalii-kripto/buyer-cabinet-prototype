@@ -3,8 +3,7 @@ import type { Item, SelectionInput, WarehouseId } from '../api';
 export type WarehouseChoice = WarehouseId | 'split' | 'none';
 export type SelectionFields = {
   target: string;
-  main: string;
-  remote: string;
+  quantities: Partial<Record<WarehouseId, string>>;
   choice: WarehouseChoice;
 };
 export const parseQuantity = (raw: string) =>
@@ -16,117 +15,118 @@ export function capacity(item: Item, warehouseId: WarehouseId) {
   const stock = item.allocations.find((a) => a.warehouseId === warehouseId);
   return stock ? stock.available + stock.draft : 0;
 }
-
 export function outstanding(item: Item, target: string) {
   const n = parseQuantity(target);
   return validQuantity(n) && n >= item.invoicedQuantity
     ? n - item.invoicedQuantity
     : 0;
 }
-
+export function availableWarehouses(item: Item): WarehouseId[] {
+  return item.allocations
+    .filter((a) => capacity(item, a.warehouseId) > 0)
+    .map((a) => a.warehouseId);
+}
+export function splitAvailable(item: Item, target: string) {
+  return (
+    availableWarehouses(item).length >= 2 && outstanding(item, target) >= 2
+  );
+}
 export function chooseWarehouse(
   item: Item,
   fields: SelectionFields,
   choice: WarehouseChoice,
 ): SelectionFields {
   const remaining = outstanding(item, fields.target);
-  const main = capacity(item, 'main'),
-    remote = capacity(item, 'remote');
-  if (choice === 'main' && main > 0)
-    return {
-      ...fields,
-      choice,
-      main: String(Math.min(main, remaining)),
-      remote: '0',
-    };
-  if (choice === 'remote' && remote > 0)
-    return {
-      ...fields,
-      choice,
-      main: '0',
-      remote: String(Math.min(remote, remaining)),
-    };
-  if (choice === 'split' && main > 0 && remote > 0 && remaining >= 2) {
-    const first = Math.min(main, remaining - 1);
-    return {
-      ...fields,
-      choice,
-      main: String(first),
-      remote: String(Math.min(remote, remaining - first)),
-    };
+  const quantities: SelectionFields['quantities'] = Object.fromEntries(
+    item.allocations.map((a) => [a.warehouseId, '0']),
+  );
+  const available = availableWarehouses(item);
+  if (choice === 'split' && splitAvailable(item, fields.target)) {
+    // Allocate in profile order, leaving at least one unit for another store.
+    let rest = remaining;
+    available.forEach((id, index) => {
+      const q = Math.min(capacity(item, id), index === 0 ? rest - 1 : rest);
+      quantities[id] = String(q);
+      rest -= q;
+    });
+    return { ...fields, choice, quantities };
   }
-  return { ...fields, choice: 'none', main: '0', remote: '0' };
+  if (choice !== 'none' && choice !== 'split' && available.includes(choice)) {
+    quantities[choice] = String(Math.min(capacity(item, choice), remaining));
+    return { ...fields, choice, quantities };
+  }
+  return { ...fields, choice: 'none', quantities };
 }
-
 export function initialSelection(item: Item): SelectionFields {
-  const main =
-    item.allocations.find((a) => a.warehouseId === 'main')?.draft ?? 0;
-  const remote =
-    item.allocations.find((a) => a.warehouseId === 'remote')?.draft ?? 0;
+  const drafts = item.allocations.filter((a) => a.draft > 0);
   const fields: SelectionFields = {
     target: String(item.targetQuantity),
-    main: String(main),
-    remote: String(remote),
-    choice:
-      main && remote ? 'split' : main ? 'main' : remote ? 'remote' : 'none',
+    quantities: Object.fromEntries(
+      item.allocations.map((a) => [a.warehouseId, String(a.draft)]),
+    ),
+    choice: drafts.length > 1 ? 'split' : (drafts[0]?.warehouseId ?? 'none'),
   };
-  // Opening existing reservations never reallocates them; historical exclusion
-  // stays untouched until an explicit positive reservation.
-  if (main || remote || item.excluded) return fields;
+  if (drafts.length || item.excluded) return fields;
   const remaining = outstanding(item, fields.target);
-  const m = capacity(item, 'main'),
-    r = capacity(item, 'remote');
   if (!remaining) return fields;
-  const choice: WarehouseChoice =
-    m >= remaining
-      ? 'main'
-      : r >= remaining
-        ? 'remote'
-        : m > 0 && r > 0 && remaining >= 2
-          ? 'split'
-          : m > 0
-            ? 'main'
-            : r > 0
-              ? 'remote'
-              : 'none';
+  const available = availableWarehouses(item);
+  const sufficient = available.find((id) => capacity(item, id) >= remaining);
+  const choice =
+    sufficient ??
+    (splitAvailable(item, fields.target) ? 'split' : (available[0] ?? 'none'));
   return chooseWarehouse(item, fields, choice);
 }
-
 export function validateSelection(
   item: Item,
   fields: SelectionFields,
 ): { input: SelectionInput; error?: never } | { error: string; input?: never } {
+  const ids = item.allocations.map((a) => a.warehouseId);
+  if (
+    Object.keys(fields.quantities).some(
+      (id) => !ids.some((actual) => actual === id),
+    ) ||
+    (fields.choice !== 'split' &&
+      fields.choice !== 'none' &&
+      !ids.includes(fields.choice))
+  )
+    return { error: 'Выбранный склад не входит в текущую заявку.' };
   const target = parseQuantity(fields.target);
-  const main = parseQuantity(fields.main),
-    remote = parseQuantity(fields.remote);
-  if (![target, main, remote].every(validQuantity) || target === 0)
+  const rows = ids.map((warehouseId) => ({
+    warehouseId,
+    quantity: parseQuantity(fields.quantities[warehouseId] ?? ''),
+  }));
+  if (
+    ![target, ...rows.map((r) => r.quantity)].every(validQuantity) ||
+    target === 0
+  )
     return {
       error:
         'Укажите целые количества: в заявке от 1 до 1 000 000, в резерве от 0 до 1 000 000.',
     };
+  const allocations = rows.filter((r) => r.quantity > 0);
   if (
     target < item.invoicedQuantity ||
-    main + remote + item.invoicedQuantity > target
+    allocations.reduce((s, a) => s + a.quantity, 0) + item.invoicedQuantity >
+      target
   )
     return {
       error:
         'Сумма резерва и уже выставленного количества не может превышать количество в заявке.',
     };
   if (
-    (fields.choice === 'main' && remote > 0) ||
-    (fields.choice === 'remote' && main > 0) ||
-    (fields.choice === 'none' && main + remote > 0)
+    allocations.some(
+      (a) => fields.choice !== 'split' && a.warehouseId !== fields.choice,
+    )
   )
     return { error: 'Укажите склад для выбранного количества.' };
-  const allocations: SelectionInput['allocations'] = [];
-  for (const [warehouseId, quantity] of [
-    ['main', main],
-    ['remote', remote],
-  ] as const) {
-    if (quantity > capacity(item, warehouseId))
-      return { error: 'Недостаточно свободного остатка на выбранном складе.' };
-    if (quantity > 0) allocations.push({ warehouseId, quantity });
-  }
+  if (allocations.some((a) => a.quantity > capacity(item, a.warehouseId)))
+    return { error: 'Недостаточно свободного остатка на выбранном складе.' };
+  if (
+    fields.choice === 'split' &&
+    allocations.length > 0 &&
+    !splitAvailable(item, fields.target)
+  )
+    return { error: 'Распределение между складами недоступно.' };
   return {
     input: {
       targetQuantity: target,

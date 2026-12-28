@@ -835,3 +835,89 @@ body {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* C6 compact buyer next action and stages; separate batches can progress in parallel. */
+.cabinet-buyer-next {
+  padding: var(--space-3);
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+}
+.cabinet-buyer-next h3 {
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-semibold);
+  margin-bottom: var(--space-1);
+}
+.cabinet-buyer-next p {
+  font-size: var(--font-size-sm);
+}
+.cabinet-order-steps,
+.cabinet-batch-steps-visible {
+  display: grid;
+  gap: var(--space-1);
+  list-style: none;
+  padding: 0;
+  margin: var(--space-2) 0;
+  font-size: var(--font-size-xs);
+}
+.cabinet-order-steps li,
+.cabinet-batch-steps-visible li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  justify-content: space-between;
+  border-bottom: 1px solid var(--color-border);
+  padding-block: var(--space-1);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.cabinet-order-steps strong,
+.cabinet-batch-steps-visible strong {
+  color: var(--color-text-secondary);
+  font-weight: var(--weight-medium);
+}
+.cabinet-batch-steps-visible [aria-current='step'] strong {
+  color: var(--color-primary);
+  font-weight: var(--weight-semibold);
+}
+
+/* C8: one customer document, independent fulfillment parts; compact direct links. */
+.cabinet-selected-invoices {
+  display: grid;
+  gap: var(--space-3);
+  margin-block-start: var(--space-3);
+  min-width: 0;
+}
+.cabinet-combined-part {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.cabinet-combined-part h4 {
+  font-weight: var(--weight-semibold);
+}
+.cabinet-invoice-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.cabinet-invoice-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: var(--space-2);
+  text-decoration: underline;
+  color: var(--color-primary);
+}
+.cabinet-warehouse a {
+  text-decoration: underline;
+  color: var(--color-primary);
+  overflow-wrap: anywhere;
+}
+.cabinet-batch[tabindex='-1'] {
+  scroll-margin-top: var(--space-3);
+}

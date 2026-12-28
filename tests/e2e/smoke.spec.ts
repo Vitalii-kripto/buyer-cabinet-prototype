@@ -202,7 +202,7 @@ test('warehouse lifecycle, exact source data and two generated PDFs', async ({
     'На основном складе нет в наличии',
   );
   await expect(item(page, 10)).toContainText('Удалённый склад');
-  await expect(item(page, 10)).toContainText('5 раб. дн. после оплаты');
+  await expect(item(page, 10)).toContainText('10 рабочих дней после оплаты');
   await expect(item(e, 10).locator('[data-warehouse="main"]')).toContainText(
     'Свободно',
   );
@@ -236,7 +236,8 @@ test('warehouse lifecycle, exact source data and two generated PDFs', async ({
     expect(l.quantity).toBe(original.quantity);
     expect(l.unitPriceKopecks).toBe(original.unitPriceKopecks);
     expect(l.lineTotalKopecks).toBe(l.quantity * l.unitPriceKopecks);
-    expect(l.leadBusinessDays).toBe(1);
+    expect(l.shippingEta).toBe(original.shippingEta);
+    expect(l.leadBusinessDays).toBe(l.id <= 7 ? 3 : 7);
   }
   await status(page, 'Счёт выставлен');
   expect(await pdf(page, main)).toEqual(await pdf(e, main));
@@ -284,7 +285,7 @@ test('warehouse lifecycle, exact source data and two generated PDFs', async ({
     quantity: 4,
     unitPriceKopecks: 125000,
     lineTotalKopecks: 500000,
-    leadBusinessDays: 5,
+    leadBusinessDays: 10,
   });
   expect(
     s.documents.find((d) => d.documentId === main.documentId)?.sha256,
@@ -631,7 +632,7 @@ test('received request reserves directly from chosen warehouse', async ({
   await expect(
     dialog(e).getByLabel('Количество для резерва', { exact: true }),
   ).toHaveValue('4');
-  await expect(dialog(e)).toContainText('5 раб. дн. после оплаты');
+  await expect(dialog(e)).toContainText('10 рабочих дней после оплаты');
   await expect(dialog(e).locator('.employee-reserve-total')).toContainText(
     /5\s*000\s*₽/,
   );
@@ -988,7 +989,7 @@ test('event sync in three tabs: idle zero GET, subsecond peers and native fallba
         (id) =>
           !!document
             .querySelector('[data-document-id="' + id + '"]')
-            ?.textContent?.includes('Плановая дата отгрузки'),
+            ?.textContent?.includes('Плановый крайний срок отгрузки партии'),
         remote.documentId,
         { timeout: 5000 },
       ),
@@ -1312,4 +1313,512 @@ test('degraded storage event delivery, lifecycle recovery and uncertain reset', 
   ]);
   expect(await identity(e)).not.toBe(old);
   expect(await identity(page)).toBe(await identity(peer));
+});
+
+test('three warehouses: source terms, real three invoices and synchronized fulfillment @three', async ({
+  page,
+  context,
+  browser,
+}, info) => {
+  test.setTimeout(120000);
+  if (info.project.name === 'mobile')
+    await page.setViewportSize({ width: 320, height: 700 });
+  const e = await context.newPage(),
+    peer = await context.newPage();
+  await e.setViewportSize(page.viewportSize()!);
+  await peer.setViewportSize(page.viewportSize()!);
+  const errors: string[] = [];
+  for (const p of [page, e, peer])
+    p.on('pageerror', (x) => errors.push(x.name));
+  const counts = [0, 0, 0];
+  for (const [i, p] of [page, e, peer].entries())
+    p.on('request', (r) => {
+      if (
+        r.method() === 'GET' &&
+        /\/api\/v3\/sessions\/[^/]+$/.test(new URL(r.url()).pathname)
+      )
+        counts[i]++;
+    });
+  await shared(page, e);
+  await peer.goto('/#/employee');
+  await expect(stage(peer, true)).toHaveText('Подбираем товары');
+  const groups = [
+    {
+      id: 'fast',
+      name: 'Основной склад',
+      ids: [1, 2, 3, 4, 5, 6, 7],
+      amount: 6584400,
+      days: 3,
+    },
+    {
+      id: 'regional',
+      name: 'Региональный склад',
+      ids: [8, 9],
+      amount: 6594200,
+      days: 7,
+    },
+    {
+      id: 'long',
+      name: 'Удалённый склад',
+      ids: [10],
+      amount: 500000,
+      days: 10,
+    },
+  ] as const;
+  await expect(page.locator('[data-warehouse-summary]')).toHaveCount(3);
+  await expect(page.locator('#invoice-heading')).toHaveText(
+    'Предварительная стоимость',
+  );
+  await expect(
+    page.getByText('Итог может измениться после подбора оставшихся товаров.'),
+  ).toBeVisible();
+  await expect(page.locator('.cabinet-buyer-next')).toContainText(
+    'Ожидайте выставления счёта',
+  );
+  for (const p of [page, e]) {
+    for (const original of source.items) {
+      await expect(item(p, original.id)).toContainText(original.clientName);
+      if (original.supplierName)
+        await expect(item(p, original.id)).toContainText(original.supplierName);
+      if (original.shippingEta)
+        await expect(item(p, original.id)).toContainText(original.shippingEta);
+    }
+    await expect(item(p, 10)).toContainText('10 рабочих дней после оплаты');
+    await layout(p);
+  }
+  await expect(item(page, 10)).toContainText('Предложение пока не подобрано');
+  await expect(item(page, 10).locator('.positions-total:visible')).toHaveText(
+    /^(?:Сумма выбранного: )?—$/,
+  );
+  for (const g of groups.slice(0, 2))
+    await expect(
+      page.locator(
+        '[data-warehouse-summary="' + g.id + '"] .cabinet-warehouse-amount',
+      ),
+    ).toHaveText(
+      new RegExp(
+        rub(g.amount)
+          .split('')
+          .map((c) => (/\d/.test(c) ? c + '\\s*' : c))
+          .join(''),
+      ),
+    );
+  await page.waitForTimeout(250);
+  const idle = [...counts];
+  await page.waitForTimeout(16000);
+  expect(counts).toEqual(idle);
+  console.log(
+    'C7_IDLE',
+    JSON.stringify({ ms: 16000, delta: counts.map((n, i) => n - idle[i]) }),
+  );
+  const otherContext = await browser.newContext();
+  try {
+    const other = await otherContext.newPage();
+    await other.goto(new URL('/', page.url()).href);
+    await total(other, 13178600);
+    expect(await identity(other)).not.toBe(await identity(page));
+  } finally {
+    await otherContext.close();
+  }
+  const reserve = async (
+    p: Page,
+    id: number,
+    target: number,
+    n: number,
+    name: string,
+  ) => {
+    await button(p, 'Распределить позицию ' + id).click();
+    const d = dialog(p);
+    await expect(d.getByRole('radio')).toHaveCount(3);
+    await expect(d.getByRole('radio', { name, exact: true })).toBeChecked();
+    for (const g of groups.filter((g) => g.name !== name))
+      await expect(
+        d.getByRole('radio', { name: g.name, exact: true }),
+      ).toBeDisabled();
+    await d
+      .getByLabel('Количество в заявке', { exact: true })
+      .fill(String(target));
+    await d
+      .getByLabel('Количество для резерва', { exact: true })
+      .fill(String(n));
+    const s = await mutation(
+      p,
+      d.getByRole('button', { name: 'Зарезервировать', exact: true }),
+      '/items/' + id + '/selection',
+    );
+    await expect(d).toBeHidden();
+    return s;
+  };
+  const sync = async (
+    label: string,
+    op: () => Promise<Snapshot>,
+    verify: (p: Page, emp: boolean) => Promise<void>,
+  ) => {
+    const old = [...counts];
+    let end = 0;
+    const observe = (r: import('@playwright/test').Response) => {
+      if (r.ok() && ['POST', 'PUT'].includes(r.request().method()))
+        end = performance.now();
+    };
+    e.on('response', observe);
+    let s: Snapshot;
+    try {
+      s = await op();
+    } finally {
+      e.off('response', observe);
+    }
+    expect(end).toBeGreaterThan(0);
+    const ms = await Promise.all(
+      [page, peer].map(async (p, i) => {
+        await verify(p, i === 1);
+        return Math.round(performance.now() - end);
+      }),
+    );
+    expect(ms.every((x) => x < 1000)).toBe(true);
+    expect([counts[0] - old[0], counts[2] - old[2]]).toEqual([1, 1]);
+    console.log('C7_SYNC', JSON.stringify({ label, ms }));
+    return s;
+  };
+  // Reserve first and check the exact total; then independently issue and ship each group.
+  let s = await sync(
+    'reserve tenth',
+    () => reserve(e, 10, 4, 4, 'Удалённый склад'),
+    (p) => total(p, 13678600),
+  );
+  expect(s.warehouses.map((w) => w.id)).toEqual(groups.map((g) => g.id));
+  expect(s.view.reservedQuantity).toBe(106);
+  const docs: Document[] = [];
+  for (const g of groups) {
+    s = await sync(
+      'issue ' + g.id,
+      () =>
+        mutation(e, button(e, 'Выставить счёт — ' + g.name), '/invoices', true),
+      async (p) => {
+        await expect(downloads(p)).toHaveCount(docs.length + 1);
+      },
+    );
+    const d = s.documents.find((x) => x.warehouseId === g.id)!;
+    expect(d.totalKopecks).toBe(g.amount);
+    expect(d.lines.map((l) => l.id)).toEqual([...g.ids]);
+    for (const l of d.lines) {
+      expect(l.shippingEta).toBe(
+        source.items[l.id - 1].shippingEta ?? '10 рабочих дней после оплаты',
+      );
+      expect(l.leadBusinessDays).toBe(g.days);
+      expect(l.lineTotalKopecks).toBe(l.quantity * l.unitPriceKopecks);
+    }
+    docs.push(d);
+    expect(await pdf(page, d)).toEqual(await pdf(e, d));
+  }
+  const act = (d: Document, label: string, ask = false) =>
+    mutation(
+      e,
+      batch(e, d.documentId).getByRole('button', { name: label, exact: true }),
+      '/invoices/' + d.documentId + '/action',
+      ask,
+    );
+  let fulfilled = 0,
+    shippedMoney = 0;
+  for (const [i, g] of groups.entries()) {
+    const d = docs[i];
+    s = await act(d, 'Подтвердить оплату', true);
+    const paid = s.documents.find((x) => x.documentId === d.documentId)!;
+    const date = new Date(paid.paidAt!);
+    let left: number = g.days;
+    while (left) {
+      date.setUTCDate(date.getUTCDate() + 1);
+      if (date.getUTCDay() !== 0 && date.getUTCDay() !== 6) left--;
+    }
+    expect(paid.plannedDate).toBe(date.toISOString().slice(0, 10));
+    await act(d, 'Начать подготовку к отгрузке');
+    fulfilled += g.ids.length;
+    shippedMoney += g.amount;
+    const label =
+      fulfilled === 10
+        ? 'Товары отгружены'
+        : 'Частично отгружено: ' + fulfilled + ' из 10';
+    s = await act(d, 'Отметить отгрузку', true);
+    await expect(stage(page)).toHaveText(label);
+    await expect(stage(peer, true)).toHaveText(label);
+    expect(s.view.fulfilledPositions).toBe(fulfilled);
+    expect(s.view.shippedKopecks).toBe(shippedMoney);
+    if (fulfilled < 10)
+      await expect(page.locator('.cabinet-buyer-next')).toContainText(
+        'Скачайте учебн',
+      );
+  }
+  expect(s.view).toMatchObject({
+    complete: true,
+    shippedQuantity: 106,
+    shippedKopecks: 13678600,
+    reservedQuantity: 0,
+  });
+  await expect(page.locator('.cabinet-buyer-next')).toContainText(
+    'От вас действий не требуется',
+  );
+  await page.reload();
+  await expect(stage(page)).toHaveText('Товары отгружены');
+  await expect(downloads(page)).toHaveCount(3);
+  for (const width of [320, 390, 768, 1024, 1440])
+    for (const p of [page, e]) {
+      await p.setViewportSize({ width, height: 900 });
+      await layout(p);
+    }
+  expect(errors).toEqual([]);
+  // Reset the completed record, and verify the new profile can start again.
+  const old = await identity(e);
+  await confirm(e, button(e, 'Начать обработку заново'));
+  await expect(stage(page)).toHaveText('Заявка получена');
+  expect(await identity(page)).not.toBe(old);
+  expect(await identity(page)).toBe(await identity(e));
+  s = await mutation(e, button(e, 'Начать подбор'), '/start');
+  expect(s.warehouses.map((w) => w.id)).toEqual(groups.map((g) => g.id));
+  expect(s.view.reservedQuantity).toBe(102);
+  await total(page, 13178600);
+});
+
+test('selected invoice: arbitrary rows, one PDF and payment, three independent shipments @three', async ({
+  page,
+  context,
+}, info) => {
+  test.setTimeout(120000);
+  if (info.project.name === 'mobile')
+    await page.setViewportSize({ width: 320, height: 700 });
+  const e = await context.newPage(),
+    peer = await context.newPage();
+  await e.setViewportSize(page.viewportSize()!);
+  await peer.setViewportSize(page.viewportSize()!);
+  const errors: string[] = [];
+  for (const p of [page, e, peer])
+    p.on('pageerror', (x) => errors.push(x.message));
+  await shared(page, e);
+  await peer.goto('/#/employee');
+  await expect(stage(peer, true)).toHaveText('Подбираем товары');
+  await selection(e, 10, 4, 0, 4);
+  await total(page, 13678600);
+  const groups = [
+    {
+      id: 'fast',
+      name: 'Основной склад',
+      qty: 90,
+      amount: 6584400,
+      days: 3,
+      ids: [1, 2, 3, 4, 5, 6, 7],
+    },
+    {
+      id: 'regional',
+      name: 'Региональный склад',
+      qty: 12,
+      amount: 6594200,
+      days: 7,
+      ids: [8, 9],
+    },
+    {
+      id: 'long',
+      name: 'Удалённый склад',
+      qty: 4,
+      amount: 500000,
+      days: 10,
+      ids: [10],
+    },
+  ] as const;
+  const open = async () => {
+    await button(e, 'Сформировать счёт').click();
+    await expect(dialog(e)).toBeVisible();
+    return dialog(e);
+  };
+  const issue = async () => {
+    const s = await mutation(
+      e,
+      dialog(e).getByRole('button', {
+        name: 'Выставить выбранный счёт',
+        exact: true,
+      }),
+      '/invoices/selection',
+      true,
+    );
+    await expect(dialog(e)).toBeHidden();
+    return s;
+  };
+  let d = await open();
+  await expect(d.locator('[data-invoice-row] input:checked')).toHaveCount(10);
+  await d.getByRole('button', { name: 'Очистить выбор', exact: true }).click();
+  await expect(
+    d.getByRole('button', { name: 'Выставить выбранный счёт' }),
+  ).toBeDisabled();
+  for (const [id, name] of [
+    [1, 'Основной склад'],
+    [8, 'Региональный склад'],
+    [10, 'Удалённый склад'],
+  ] as const)
+    await d
+      .getByRole('checkbox', {
+        name: 'Позиция ' + id + ' — ' + name,
+        exact: true,
+      })
+      .check();
+  let s = await issue();
+  const sub = s.documents.at(-1)!;
+  expect(sub.warehouseId).toBeNull();
+  if (sub.warehouseId !== null) throw Error('selected expected');
+  expect(sub.lines.map((l) => l.id)).toEqual([1, 8, 10]);
+  expect(sub.parts).toHaveLength(3);
+  expect(sub.totalKopecks).toBe(
+    sub.lines.reduce((n, l) => n + l.lineTotalKopecks, 0),
+  );
+  expect(
+    s.view.items[1].allocations.find((a) => a.warehouseId === 'fast')?.draft,
+  ).toBe(source.items[1].quantity);
+  await expect(downloads(page)).toHaveCount(1);
+  expect(await pdf(page, sub)).toEqual(await pdf(e, sub));
+  s = await mutation(
+    e,
+    batch(e, sub.documentId).getByRole('button', {
+      name: 'Отозвать весь счёт',
+      exact: true,
+    }),
+    '/invoices/' + sub.documentId + '/action',
+    true,
+  );
+  expect(s.documents.find((x) => x.documentId === sub.documentId)?.stage).toBe(
+    'cancelled',
+  );
+  await expect(downloads(page)).toHaveCount(0);
+  for (const [id, qty, m, r] of [
+    [1, 8, 8, 0],
+    [8, 10, 10, 0],
+    [10, 4, 0, 4],
+  ] as const) {
+    if (id === 8) {
+      await button(e, 'Распределить позицию 8').click();
+      await dialog(e)
+        .getByRole('radio', { name: 'Региональный склад', exact: true })
+        .check();
+      await dialog(e)
+        .getByLabel('Количество для резерва', { exact: true })
+        .fill(String(source.items[7].quantity));
+      await mutation(
+        e,
+        dialog(e).getByRole('button', { name: 'Зарезервировать', exact: true }),
+        '/items/8/selection',
+      );
+      await expect(dialog(e)).toBeHidden();
+    } else await selection(e, id, qty, m, r);
+  }
+  await total(page, 13678600);
+  d = await open();
+  await expect(d.locator('[data-invoice-row] input:checked')).toHaveCount(10);
+  s = await issue();
+  const doc = s.documents.at(-1)!;
+  if (doc.warehouseId !== null) throw Error('selected expected');
+  expect(doc.totalKopecks).toBe(13678600);
+  expect(doc.lines).toHaveLength(10);
+  expect(doc.parts.map((p) => p.warehouseId)).toEqual(groups.map((g) => g.id));
+  for (const g of groups) {
+    const p = doc.parts.find((p) => p.warehouseId === g.id)!;
+    expect(p.totalKopecks).toBe(g.amount);
+    expect(
+      doc.lines.filter((l) => l.warehouseId === g.id).map((l) => l.id),
+    ).toEqual([...g.ids]);
+  }
+  for (const l of doc.lines) {
+    expect(l.shippingEta).toBe(
+      source.items[l.id - 1].shippingEta ?? '10 рабочих дней после оплаты',
+    );
+    expect(l.lineTotalKopecks).toBe(l.quantity * l.unitPriceKopecks);
+  }
+  await expect(downloads(page)).toHaveCount(1);
+  await expect(downloads(e)).toHaveCount(1);
+  await page
+    .getByRole('navigation', { name: 'Перейти к неоплаченным счетам' })
+    .getByRole('link')
+    .click();
+  await expect(page.locator('#invoice-' + doc.documentId)).toBeFocused();
+  const initialPdf = await pdf(page, doc);
+  expect(initialPdf).toEqual(await pdf(e, doc));
+  const parent = batch(e, doc.documentId);
+  await expect(
+    parent.getByRole('button', {
+      name: 'Подтвердить оплату всего счёта',
+      exact: true,
+    }),
+  ).toHaveCount(1);
+  s = await mutation(
+    e,
+    parent.getByRole('button', {
+      name: 'Подтвердить оплату всего счёта',
+      exact: true,
+    }),
+    '/invoices/' + doc.documentId + '/action',
+    true,
+  );
+  const paid = s.documents.find((x) => x.documentId === doc.documentId)!;
+  if (paid.warehouseId !== null) throw Error('selected expected');
+  expect(s.view.paidKopecks).toBe(13678600);
+  expect(
+    paid.parts.every((p) => p.stage === 'paid' && p.paidAt === paid.paidAt),
+  ).toBe(true);
+  for (const g of groups) {
+    const date = new Date(paid.paidAt!);
+    let left: number = g.days;
+    while (left) {
+      date.setUTCDate(date.getUTCDate() + 1);
+      if (date.getUTCDay() !== 0 && date.getUTCDay() !== 6) left--;
+    }
+    expect(paid.parts.find((p) => p.warehouseId === g.id)?.plannedDate).toBe(
+      date.toISOString().slice(0, 10),
+    );
+  }
+  let done = 0,
+    shipped = 0;
+  for (const g of groups) {
+    const part = e.locator('#employee-batch-' + doc.documentId + '-' + g.id);
+    await mutation(
+      e,
+      part.getByRole('button', {
+        name: 'Начать подготовку к отгрузке',
+        exact: true,
+      }),
+      '/invoices/' + doc.documentId + '/action',
+    );
+    s = await mutation(
+      e,
+      part.getByRole('button', { name: 'Отметить отгрузку', exact: true }),
+      '/invoices/' + doc.documentId + '/action',
+      true,
+    );
+    done += g.ids.length;
+    shipped += g.amount;
+    expect(s.view.fulfilledPositions).toBe(done);
+    expect(s.view.shippedKopecks).toBe(shipped);
+    expect(
+      s.documents.find((x) => x.documentId === doc.documentId)?.stage,
+    ).toBe(done === 10 ? 'shipped' : 'partially_shipped');
+    await expect(stage(page)).toHaveText(
+      done === 10
+        ? 'Товары отгружены'
+        : 'Частично отгружено: ' + done + ' из 10',
+    );
+    await expect(stage(peer, true)).toHaveText(
+      done === 10
+        ? 'Товары отгружены'
+        : 'Частично отгружено: ' + done + ' из 10',
+    );
+    await expect(downloads(page)).toHaveCount(1);
+  }
+  expect(s.view).toMatchObject({
+    complete: true,
+    shippedQuantity: 106,
+    shippedKopecks: 13678600,
+    reservedQuantity: 0,
+  });
+  expect(await pdf(page, doc)).toEqual(initialPdf);
+  await page.reload();
+  await expect(stage(page)).toHaveText('Товары отгружены');
+  for (const w of [320, 390, 1440])
+    for (const p of [page, e]) {
+      await p.setViewportSize({ width: w, height: 900 });
+      await layout(p);
+    }
+  expect(errors).toEqual([]);
 });

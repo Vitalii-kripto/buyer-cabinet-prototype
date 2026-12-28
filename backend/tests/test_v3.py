@@ -29,9 +29,11 @@ SEED = [(60,25),(120,80),(100,50),(80,40),(40,25),(100,60),(80,40),(40,20),(15,1
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    from app import v3
+    monkeypatch.setattr(v3, 'creation_stores', lambda definitions: {w:definitions[w] for w in ('main','remote')})
     url=make_url(os.environ["DATABASE_URL"])
-    assert (url.host,url.port)==("127.0.0.1",55432) and url.database in ("buyer_cabinet_c5_dev1","buyer_cabinet_test")
+    assert (url.host,url.port)==("127.0.0.1",55432) and url.database in ("buyer_cabinet_c5_dev1","buyer_cabinet_test","buyer_cabinet_c7_dev1","buyer_cabinet_c8_dev1","buyer_cabinet_c8_compat")
     with TestClient(app) as c:
         yield c
 
@@ -94,7 +96,9 @@ def invariant(snap):
             assert 0<=a["draft"]<=a["reserved"]<=a["onHand"]
             assert a["available"]==a["onHand"]-a["reserved"]
             assert a["reserved"]==a["draft"]+a["committed"]
-            assert a["onHand"]+a["shipped"]==SEED[item["id"]-1][a["warehouseId"]=="remote"]
+            pid=item["id"]; wid=a["warehouseId"]
+            seed=SEED[pid-1][wid=="remote"] if wid in ("main","remote") else sum(SEED[pid-1]) if wid==("fast" if pid<=7 else "regional" if pid<=9 else "long") else 0
+            assert a["onHand"]+a["shipped"]==seed
         assert item["selectedQuantity"]<=item["targetQuantity"]
         assert item["shippedQuantity"]<=item["paidQuantity"]<=item["invoicedQuantity"]<=item["selectedQuantity"]
     for kind in ("selected","reserved","invoiced","paid","shipped"):
@@ -129,8 +133,9 @@ def check_pdf(data,doc,store,expected,payer):
         cursor=compact.find(row,cursor)
         assert cursor>=0,i["id"]
         cursor+=len(row)
-    assert f"Срок: {doc['lines'][0]['leadBusinessDays']} раб. дн." in content
-    evidence=ROOT/".local"/"c5-pdf-evidence"
+    assert f"Плановый крайний срок отгрузки партии: {max(i['leadBusinessDays'] for i in doc['lines'])} раб. дн. после оплаты." in content
+    assert "Сроки указаны по товарам." in content and "Срок: 1 раб. дн." not in content and "Срок: 5 раб. дн." not in content
+    evidence=ROOT/".local"/("c8-regression-pdf" if "buyer_cabinet_c8_" in make_url(os.environ["DATABASE_URL"]).database else ("c7-pdf-evidence" if doc["warehouseId"] in ("fast","regional","long") else "c6-pdf-evidence"))
     evidence.mkdir(exist_ok=True)
     name=doc["warehouseId"]
     (evidence/(name+".pdf")).write_bytes(data)
@@ -147,6 +152,8 @@ def test_default_seed_isolation_and_no_source_pdf(client):
     assert snap["view"]["selectedKopecks"]==snap["view"]["reservedKopecks"]==13178600
     assert snap["view"]["invoicedKopecks"]==0 and snap["view"]["pending"]==1
     assert snap["view"]["items"][9]["supplierName"] is None
+    assert all(i["shippingEta"]=="Основной склад: "+src["shippingEta"] for i,src in zip(snap["view"]["items"][:9],SOURCE["items"][:9],strict=True))
+    assert snap["view"]["items"][9]["shippingEta"] is None and snap["view"]["items"][9]["unitPriceKopecks"] is None and snap["view"]["items"][9]["lineTotalKopecks"] is None
     assert snap["catalogue"][9]["supplierSku"]=="DEMO-010" and snap["catalogue"][9]["unitPriceKopecks"]==125000 and snap["catalogue"][9]["syntheticOffer"]
     for i,src in zip(snap["catalogue"][:9],SOURCE["items"][:9],strict=True):
         assert (i["supplierName"],i["supplierSku"],i["unitPriceKopecks"])==(src["supplierName"],src["supplierSku"],src["unitPriceKopecks"])
@@ -169,13 +176,14 @@ def test_main_then_remote_partial_completion_and_pdf(client):
     s=create(client);snap=s["snapshot"]
     snap=issue(client,s,snap,"main");d=snap["documents"][0];did=d["documentId"]
     assert d["totalKopecks"]==13178600 and len(d["lines"])==9
+    assert [(i["id"],i["shippingEta"],i["leadBusinessDays"]) for i in d["lines"]]==[(i["id"],i["shippingEta"],3 if i["id"]<=7 else 7) for i in SOURCE["items"][:9]]
     assert snap["view"]["reservedQuantity"]==102 and snap["view"]["invoicedQuantity"]==102
     assert all(allocation(snap,p,"main")["draft"]==0 for p in range(1,11))
     data=download(client,s,d);check_pdf(data,d,"Основной склад",13178600,snap["payer"])
     error(action(client,s,snap,did,"ship"),409)
     error(action(client,s,snap,did,"pay",False),409,"CONFIRMATION_REQUIRED")
     snap=ok(action(client,s,snap,did,"pay"))
-    paid=snap["documents"][0]; assert paid["plannedDate"]==planned_date(datetime.fromisoformat(paid["paidAt"]),1).isoformat()
+    paid=snap["documents"][0]; assert paid["plannedDate"]==planned_date(datetime.fromisoformat(paid["paidAt"]),7).isoformat()
     snap=ok(action(client,s,snap,did,"prepare"));before=snap
     snap=ok(action(client,s,snap,did,"ship"));invariant(snap)
     assert snap["view"]["partial"] and not snap["view"]["complete"] and snap["view"]["fulfilledPositions"]==9
@@ -188,10 +196,11 @@ def test_main_then_remote_partial_completion_and_pdf(client):
     snap=ok(select_item(client,s,snap,10,4,[("remote",4)]))
     snap=issue(client,s,snap,"remote");d2=snap["documents"][1];did2=d2["documentId"]
     assert d2["totalKopecks"]==500000 and d2["lines"][0]["id"]==10
+    assert d2["lines"][0]["shippingEta"]=="10 рабочих дней после оплаты" and d2["lines"][0]["leadBusinessDays"]==10
     data2=download(client,s,d2);check_pdf(data2,d2,"Удалённый склад",500000,snap["payer"])
     assert data!=data2 and download(client,s,d)==data
     snap=ok(action(client,s,snap,did2,"pay"))
-    d2p=snap["documents"][1];assert d2p["plannedDate"]==planned_date(datetime.fromisoformat(d2p["paidAt"]),5).isoformat()
+    d2p=snap["documents"][1];assert d2p["plannedDate"]==planned_date(datetime.fromisoformat(d2p["paidAt"]),10).isoformat()
     snap=ok(action(client,s,snap,did2,"prepare"));snap=ok(action(client,s,snap,did2,"ship"))
     invariant(snap)
     assert snap["view"]["complete"] and not snap["view"]["partial"] and snap["view"]["fulfilledPositions"]==10
@@ -478,4 +487,106 @@ def test_received_explicit_start_retains_default_import(client):
     assert snap["view"]["matched"]==9 and snap["view"]["reservedQuantity"]==102
     assert snap["view"]["reservedKopecks"]==13178600
     assert len(snap["movements"])==9
+    invariant(snap)
+
+def test_c6_source_terms_and_split_warehouses(client):
+    s=create(client,"received"); snap=s["snapshot"]
+    assert all(i["shippingEta"] is None for i in snap["view"]["items"])
+    assert SOURCE["items"][9]["shippingEta"] is None
+    snap=ok(select_item(client,s,snap,1,8,[("main",4),("remote",4)]))
+    snap=ok(select_item(client,s,snap,8,10,[("main",5),("remote",5)]))
+    snap=ok(select_item(client,s,snap,10,4,[("remote",4)]))
+    assert snap["view"]["items"][0]["shippingEta"]=="Основной склад: 2-3 рабочих дня после оплаты; Удалённый склад: 2-3 рабочих дня после оплаты"
+    assert snap["view"]["items"][9]["shippingEta"]=="Удалённый склад: 10 рабочих дней после оплаты"
+    snap=issue(client,s,snap,"main")
+    snap=issue(client,s,snap,"remote")
+    main,remote=snap["documents"]
+    assert [(i["id"],i["shippingEta"],i["leadBusinessDays"]) for i in main["lines"]]==[(1,SOURCE["items"][0]["shippingEta"],3),(8,SOURCE["items"][7]["shippingEta"],7)]
+    assert [(i["id"],i["shippingEta"],i["leadBusinessDays"]) for i in remote["lines"]]==[(1,SOURCE["items"][0]["shippingEta"],3),(8,SOURCE["items"][7]["shippingEta"],7),(10,"10 рабочих дней после оплаты",10)]
+    for doc,days in ((main,7),(remote,10)):
+        raw=download(client,s,doc)
+        snap=ok(action(client,s,snap,doc["documentId"],"pay"))
+        stored=next(d for d in snap["documents"] if d["documentId"]==doc["documentId"])
+        assert stored["plannedDate"]==planned_date(datetime.fromisoformat(stored["paidAt"]),days).isoformat()
+        assert stored["lines"]==doc["lines"] and download(client,s,stored)==raw
+    invariant(snap)
+
+
+def test_c6_business_day_bounds():
+    friday=datetime(2026,12,25,15,tzinfo=timezone.utc)
+    assert planned_date(friday,3).isoformat()=="2026-12-30"
+    assert planned_date(friday,7).isoformat()=="2027-01-05"
+    assert planned_date(friday,10).isoformat()=="2027-01-08"
+    from app.domain import DomainError
+    for invalid in (0,-1,True,1.5,11):
+        with pytest.raises(DomainError):
+            planned_date(friday,invalid)
+
+def test_c6_document_validation_rejects_mixed_or_forged_terms(client):
+    from copy import deepcopy
+    from app.domain import DomainError,load_order
+    from app.v3 import load_catalogue,validate_document
+    s=create(client)
+    snap=issue(client,s,s["snapshot"],"main")
+    doc=snap["documents"][0]
+    snap=ok(action(client,s,snap,doc["documentId"],"pay"))
+    with engine().connect() as conn:
+        order=load_order(conn)
+        products,stores=load_catalogue(conn,order)
+        record=dict(conn.execute(select(batches).where(batches.c.id==UUID(doc["documentId"]))).mappings().one())
+    validate_document(record,products,stores,order)
+    old=deepcopy(record)
+    for i in old["lines"]:
+        i["shippingEta"]="1 раб. дн. после оплаты"
+        i["leadBusinessDays"]=1
+    old["planned_date"]=planned_date(old["paid_at"],1)
+    validate_document(old,products,stores,order)
+    for variant in ("mixed","wrong_text","wrong_lead","wrong_date","float_lead","wrong_warehouse","wrong_price","duplicate"):
+        bad=deepcopy(record)
+        if variant=="mixed":
+            bad["lines"][0]["shippingEta"]="1 раб. дн. после оплаты"
+            bad["lines"][0]["leadBusinessDays"]=1
+        elif variant=="wrong_text":bad["lines"][0]["shippingEta"]="3 рабочих дня после оплаты"
+        elif variant=="wrong_lead":bad["lines"][0]["leadBusinessDays"]=5
+        elif variant=="wrong_date":bad["planned_date"]+=timedelta(days=1)
+        elif variant=="float_lead":bad["lines"][0]["leadBusinessDays"]=3.0
+        elif variant=="wrong_warehouse":bad["lines"][0]["warehouseId"]="remote"
+        elif variant=="wrong_price":bad["lines"][0]["unitPriceKopecks"]+=1
+        else:bad["lines"].append(deepcopy(bad["lines"][0]))
+        with pytest.raises(DomainError) as e:
+            validate_document(bad,products,stores,order)
+        assert e.value.status==503
+
+
+def test_c6_legacy_line_snapshot_payment_and_reissue(client,monkeypatch):
+    # Permanent regression fixture: issue legacy line snapshots via the normal
+    # transaction, then restore the production builder. Actual old-binary PDF
+    # preservation is additionally checked in the separate compatibility run.
+    from app import v3
+    normal=v3.line
+    def legacy_issue(p,w,q,order,*,legacy=None):
+        return normal(p,w,q,order,legacy=True if legacy is None else legacy)
+    s=create(client)
+    with monkeypatch.context() as m:
+        m.setattr(v3,"line",legacy_issue)
+        snap=issue(client,s,s["snapshot"],"main")
+    old=snap["documents"][0]
+    assert all(i["shippingEta"]=="1 раб. дн. после оплаты" and i["leadBusinessDays"]==1 for i in old["lines"])
+    data=download(client,s,old)
+    snap=ok(select_item(client,s,snap,1,9,[("main",1)]))
+    assert snap["view"]["items"][0]["shippingEta"]=="Основной склад: 2-3 рабочих дня после оплаты, 1 раб. дн. после оплаты"
+    snap=ok(action(client,s,snap,old["documentId"],"pay"))
+    paid=snap["documents"][0]
+    assert paid["plannedDate"]==planned_date(datetime.fromisoformat(paid["paidAt"]),1).isoformat()
+    assert paid["lines"]==old["lines"] and download(client,s,paid)==data
+    snap=ok(action(client,s,snap,old["documentId"],"prepare"))
+    snap=ok(action(client,s,snap,old["documentId"],"ship"))
+    snap=issue(client,s,snap,"main")
+    new=snap["documents"][1]
+    assert new["lines"][0]["shippingEta"]==SOURCE["items"][0]["shippingEta"]
+    assert new["lines"][0]["leadBusinessDays"]==3
+    assert snap["documents"][0]["lines"]==old["lines"] and download(client,s,old)==data
+    snap=ok(action(client,s,snap,new["documentId"],"cancel"))
+    assert snap["view"]["items"][0]["shippingEta"]=="Основной склад: 1 раб. дн. после оплаты"
+    error(client.get(path(s,"/invoices/"+new["documentId"]),headers=headers(s,False)),409,"INVOICE_CANCELLED")
     invariant(snap)

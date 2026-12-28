@@ -9,8 +9,13 @@ import type {
   Document,
 } from '../api';
 import { moneyText } from '../order-format';
+import { offerEta, documentTerms } from '../delivery-terms';
 import Positions from './Positions';
 import ItemEditor from './ItemEditor';
+import InvoiceEditor, { captureInvoiceDraft } from './InvoiceEditor';
+import type { InvoiceDraft } from './InvoiceEditor';
+import { invoiceRows, occupiedWarehouse } from './invoice-selection';
+import type { InvoiceKey } from './invoice-selection';
 import type { EditDraft } from './ItemEditor';
 import './employee.css';
 type Props = {
@@ -26,7 +31,15 @@ type Props = {
     expectedRevision: number,
   ) => Promise<boolean>;
   onIssue: (warehouseId: WarehouseId) => void;
-  onBatchAction: (documentId: string, action: BatchAction) => void;
+  onIssueSelected: (
+    items: InvoiceKey[],
+    expectedRevision: number,
+  ) => Promise<boolean>;
+  onBatchAction: (
+    documentId: string,
+    action: BatchAction,
+    warehouseId?: WarehouseId,
+  ) => void;
   invoicePanel: ReactNode;
 };
 const batchLabels = {
@@ -35,6 +48,7 @@ const batchLabels = {
   preparing: 'Готовим к отгрузке',
   shipped: 'Товары отгружены',
   cancelled: 'Счёт отозван',
+  partially_shipped: 'Частично отгружено',
 } as const;
 const actions: Partial<
   Record<Document['stage'], { action: BatchAction; label: string }>
@@ -49,7 +63,7 @@ const localDate = (date: string) =>
     dateStyle: 'short',
     timeStyle: 'short',
   });
-function BatchTimeline({ doc }: { doc: Document }) {
+function BatchTimeline({ doc }: { doc: Pick<Document, 'stage'> }) {
   if (doc.stage === 'cancelled')
     return (
       <p className="employee-muted">
@@ -85,10 +99,12 @@ export default function EmployeePanel({
   onReset,
   onSelect,
   onIssue,
+  onIssueSelected,
   onBatchAction,
   invoicePanel,
 }: Props) {
   const [draft, setDraft] = useState<EditDraft | null>(null);
+  const [invoiceDraft, setInvoiceDraft] = useState<InvoiceDraft | null>(null);
   const trigger = useRef<HTMLElement | null>(null),
     anchor = useRef<HTMLHeadingElement>(null);
   // Focus ownership tracks only a specific confirmed action, never a routine refresh.
@@ -102,6 +118,12 @@ export default function EmployeePanel({
   const v = snapshot.view;
   const blocked = busy || error !== null || snapshot.endedAt !== null;
   const activeDraft = draft?.sessionId === snapshot.sessionId ? draft : null;
+  const activeInvoiceDraft =
+    invoiceDraft?.sessionId === snapshot.sessionId ? invoiceDraft : null;
+  const canIssueSelected =
+    snapshot.invoiceSelectionAvailable === true &&
+    invoiceRows(snapshot).some((r) => r.reason === null);
+  const selectedDocs = snapshot.documents.filter((d) => d.warehouseId === null);
   useEffect(() => {
     const cancel = () => {
       pendingFocus.current = null;
@@ -157,8 +179,15 @@ export default function EmployeePanel({
             d.warehouseId === intent.warehouse &&
             d.revision === snapshot.revision,
         );
-    if (!doc || doc.stage !== intent.expected) return;
-    const section = document.getElementById('employee-batch-' + doc.documentId);
+    if (!doc) return;
+    const part =
+      doc.warehouseId === null && intent.warehouse
+        ? doc.parts.find((p) => p.warehouseId === intent.warehouse)
+        : undefined;
+    if ((part?.stage ?? doc.stage) !== intent.expected) return;
+    const section = document.getElementById(
+      'employee-batch-' + doc.documentId + (part ? '-' + part.warehouseId : ''),
+    );
     (
       section?.querySelector<HTMLElement>('[data-batch-next]') ??
       section?.querySelector<HTMLElement>('h3')
@@ -202,9 +231,19 @@ export default function EmployeePanel({
       received: snapshot.stage === 'received',
     });
   }
+  function openInvoice() {
+    if (blocked || !canIssueSelected) return;
+    pendingFocus.current = null;
+    trigger.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    setInvoiceDraft(captureInvoiceDraft(snapshot));
+  }
   function close() {
     const previous = trigger.current;
     setDraft(null);
+    setInvoiceDraft(null);
     requestAnimationFrame(() => {
       if (
         document.activeElement === document.body ||
@@ -305,13 +344,43 @@ export default function EmployeePanel({
         <h2 id="employee-warehouse-title" ref={anchor} tabIndex={-1}>
           Склады и отгрузки
         </h2>
-        <div className="employee-warehouses">
+        {snapshot.invoiceSelectionAvailable === true && (
+          <div className="employee-selected-entry">
+            <div>
+              <strong>Счёт на выбранные товары</strong>
+              <p className="employee-muted">
+                Можно объединить резерв из разных складов или выбрать отдельные
+                позиции.
+              </p>
+              {!canIssueSelected && (
+                <p className="employee-muted">
+                  Нет доступных строк резерва для нового счёта.
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              className="employee-button employee-primary"
+              disabled={blocked || !canIssueSelected}
+              onClick={openInvoice}
+            >
+              Сформировать счёт
+            </button>
+          </div>
+        )}
+        <div
+          className={
+            'employee-warehouses' +
+            (snapshot.warehouses.length === 3 ? ' employee-three-stores' : '')
+          }
+        >
           {snapshot.warehouses.map((w) => {
             const drafts = snapshot.view.items.flatMap((i) =>
               i.allocations
                 .filter((a) => a.warehouseId === w.id && a.draft > 0)
                 .map((a) => ({
                   quantity: a.draft,
+                  term: offerEta(i.id),
                   price:
                     snapshot.catalogue.find((p) => p.id === i.id)
                       ?.unitPriceKopecks ?? 0,
@@ -321,9 +390,7 @@ export default function EmployeePanel({
             const docs = snapshot.documents.filter(
               (d) => d.warehouseId === w.id,
             );
-            const active = docs.some(
-              (d) => d.stage !== 'shipped' && d.stage !== 'cancelled',
-            );
+            const active = occupiedWarehouse(snapshot.documents, w.id);
             return (
               <section
                 key={w.id}
@@ -332,9 +399,12 @@ export default function EmployeePanel({
                 aria-label={w.name}
               >
                 <h3>{w.name}</h3>
-                <p className="employee-muted">
-                  Ожидаемый срок: {w.leadBusinessDays} раб. дн. после оплаты
-                </p>
+                {drafts.length > 0 && (
+                  <p className="employee-muted">
+                    Сроки по товарам в резерве:{' '}
+                    {[...new Set(drafts.map((a) => a.term))].join('; ')}
+                  </p>
+                )}
                 <p>
                   Резерв до счёта: {drafts.reduce((s, a) => s + a.quantity, 0)}{' '}
                   ед. · {moneyText(total)}
@@ -361,8 +431,8 @@ export default function EmployeePanel({
                 </button>
                 {active && (
                   <p className="employee-muted">
-                    Сначала завершите или отзовите действующий счёт этого
-                    склада.
+                    Сначала завершите действующую отгрузку этого склада или
+                    отзовите неоплаченный счёт.
                   </p>
                 )}
                 {docs.map((d) => {
@@ -380,10 +450,13 @@ export default function EmployeePanel({
                         · Единиц:{' '}
                         {d.lines.reduce((sum, l) => sum + l.quantity, 0)}
                       </p>
+                      <p className="employee-muted">
+                        Сроки по товарам: {documentTerms(d).join('; ')}
+                      </p>
                       <BatchTimeline doc={d} />
                       {d.plannedDate && (
                         <p>
-                          Плановая дата отгрузки:{' '}
+                          Плановый крайний срок отгрузки партии:{' '}
                           <time dateTime={d.plannedDate}>
                             {d.plannedDate.split('-').reverse().join('.')}
                           </time>
@@ -451,11 +524,177 @@ export default function EmployeePanel({
             );
           })}
         </div>
+        {selectedDocs.length > 0 && (
+          <section
+            className="employee-selected-invoices"
+            aria-labelledby="employee-selected-title"
+          >
+            <h2 id="employee-selected-title">Счета на выбранные товары</h2>
+            {selectedDocs.map((d) => (
+              <article
+                key={d.documentId}
+                id={'employee-batch-' + d.documentId}
+                className="employee-batch employee-selected-invoice"
+              >
+                <h3 tabIndex={-1}>
+                  Счёт {d.number} · {batchLabels[d.stage]}
+                </h3>
+                <p>
+                  {moneyText(d.totalKopecks)} · Строк: {d.lines.length} ·
+                  Складов: {d.parts.length}
+                </p>
+                {d.stage === 'invoiced' && (
+                  <div className="employee-actions">
+                    <button
+                      type="button"
+                      className="employee-button employee-primary"
+                      data-batch-next
+                      disabled={blocked}
+                      onClick={(e) =>
+                        perform(
+                          e.currentTarget,
+                          'paid',
+                          () => onBatchAction(d.documentId, 'pay'),
+                          undefined,
+                          d.documentId,
+                        )
+                      }
+                    >
+                      Подтвердить оплату всего счёта
+                    </button>
+                    <button
+                      type="button"
+                      className="employee-button employee-secondary"
+                      disabled={blocked}
+                      onClick={(e) =>
+                        perform(
+                          e.currentTarget,
+                          'cancelled',
+                          () => onBatchAction(d.documentId, 'cancel'),
+                          undefined,
+                          d.documentId,
+                        )
+                      }
+                    >
+                      Отозвать весь счёт
+                    </button>
+                  </div>
+                )}
+                {d.paidAt && (
+                  <p className="employee-muted">
+                    Оплата всего счёта отмечена:{' '}
+                    <time dateTime={d.paidAt}>{localDate(d.paidAt)}</time>
+                  </p>
+                )}
+                {d.stage === 'cancelled' && (
+                  <p className="employee-muted">
+                    Счёт отозван; резерв по нему освобождён.
+                  </p>
+                )}
+                <div className="employee-selected-parts">
+                  {d.parts.map((part) => {
+                    const name =
+                      snapshot.warehouses.find((w) => w.id === part.warehouseId)
+                        ?.name ?? part.warehouseId;
+                    const lines = d.lines.filter(
+                      (l) => l.warehouseId === part.warehouseId,
+                    );
+                    const next =
+                      part.stage === 'paid'
+                        ? {
+                            action: 'prepare' as const,
+                            label: 'Начать подготовку к отгрузке',
+                            expected: 'preparing',
+                          }
+                        : part.stage === 'preparing'
+                          ? {
+                              action: 'ship' as const,
+                              label: 'Отметить отгрузку',
+                              expected: 'shipped',
+                            }
+                          : null;
+                    return (
+                      <section
+                        key={part.warehouseId}
+                        id={
+                          'employee-batch-' +
+                          d.documentId +
+                          '-' +
+                          part.warehouseId
+                        }
+                        className="employee-batch employee-selected-part"
+                        data-fulfillment-warehouse={part.warehouseId}
+                        aria-label={name}
+                      >
+                        <h3 tabIndex={-1}>
+                          {name} · {batchLabels[part.stage]}
+                        </h3>
+                        <p>
+                          {moneyText(part.totalKopecks)} · Строк: {lines.length}{' '}
+                          · Единиц:{' '}
+                          {lines.reduce((sum, l) => sum + l.quantity, 0)}
+                        </p>
+                        <p className="employee-muted">
+                          Сроки по товарам:{' '}
+                          {[...new Set(lines.map((l) => l.shippingEta))].join(
+                            '; ',
+                          )}
+                        </p>
+                        <BatchTimeline doc={part} />
+                        {part.plannedDate && (
+                          <p>
+                            Плановый крайний срок отгрузки партии:{' '}
+                            <time dateTime={part.plannedDate}>
+                              {part.plannedDate.split('-').reverse().join('.')}
+                            </time>
+                          </p>
+                        )}
+                        {part.shippedAt && (
+                          <p className="employee-muted">
+                            Отгрузка отмечена:{' '}
+                            <time dateTime={part.shippedAt}>
+                              {localDate(part.shippedAt)}
+                            </time>
+                          </p>
+                        )}
+                        {next && (
+                          <button
+                            type="button"
+                            data-batch-next
+                            className="employee-button employee-primary"
+                            disabled={blocked}
+                            onClick={(e) =>
+                              perform(
+                                e.currentTarget,
+                                next.expected,
+                                () =>
+                                  onBatchAction(
+                                    d.documentId,
+                                    next.action,
+                                    part.warehouseId,
+                                  ),
+                                part.warehouseId,
+                                d.documentId,
+                              )
+                            }
+                          >
+                            {next.label}
+                          </button>
+                        )}
+                      </section>
+                    );
+                  })}
+                </div>
+              </article>
+            ))}
+          </section>
+        )}
       </section>
       <Positions
         items={v.items}
         catalogue={snapshot.catalogue}
         warehouses={snapshot.warehouses}
+        documents={snapshot.documents}
         renderActions={(item) => (
           <button
             type="button"
@@ -468,6 +707,17 @@ export default function EmployeePanel({
           </button>
         )}
       />
+      {activeInvoiceDraft && (
+        <InvoiceEditor
+          draft={activeInvoiceDraft}
+          snapshot={snapshot}
+          busy={busy}
+          error={error}
+          onIssueSelected={onIssueSelected}
+          onRefresh={onRefresh}
+          onClose={close}
+        />
+      )}
       {activeDraft && (
         <ItemEditor
           draft={activeDraft}

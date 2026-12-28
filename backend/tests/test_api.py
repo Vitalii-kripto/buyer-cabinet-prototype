@@ -36,7 +36,7 @@ with (ROOT / "fixtures/positions.csv").open(encoding="utf-8-sig", newline="") as
 @pytest.fixture(autouse=True)
 def clean_test_sessions():
     url = make_url(os.environ["DATABASE_URL"])
-    assert (url.host, url.port) == ("127.0.0.1", 55432) and url.database in ("buyer_cabinet_test", "buyer_cabinet_c4_dev1", "buyer_cabinet_c5_dev1"), "Refusing to modify a non-test database"
+    assert (url.host, url.port) == ("127.0.0.1", 55432) and url.database in ("buyer_cabinet_test", "buyer_cabinet_c4_dev1", "buyer_cabinet_c5_dev1", "buyer_cabinet_c7_dev1","buyer_cabinet_c8_dev1","buyer_cabinet_c8_compat"), "Refusing to modify a non-test database"
     with engine().begin() as conn:
         conn.execute(delete(sessions))
     yield

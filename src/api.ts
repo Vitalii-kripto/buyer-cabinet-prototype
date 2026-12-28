@@ -7,6 +7,7 @@ import type {
   WarehouseId,
   BatchAction,
   Document,
+  InvoiceSelectionItem,
 } from './types';
 export type {
   Snapshot,
@@ -16,6 +17,10 @@ export type {
   StockView,
   Document,
   Movement,
+  LegacyDocument,
+  SelectedDocument,
+  FulfillmentPart,
+  InvoiceSelectionItem,
   HistoryEntry,
   Stage,
   WarehouseId,
@@ -201,6 +206,21 @@ export function issueInvoice(
     signal,
   );
 }
+export function issueSelectedInvoice(
+  id: string,
+  token: string,
+  items: InvoiceSelectionItem[],
+  expectedRevision: number,
+  signal?: AbortSignal,
+) {
+  return mutate(
+    id,
+    expectedRevision,
+    '/invoices/selection',
+    post({ expectedRevision, items }, token),
+    signal,
+  );
+}
 export function batchAction(
   id: string,
   token: string,
@@ -209,12 +229,21 @@ export function batchAction(
   expectedRevision: number,
   confirmed: boolean,
   signal?: AbortSignal,
+  warehouseId?: WarehouseId,
 ) {
   return mutate(
     id,
     expectedRevision,
     '/invoices/' + encodeURIComponent(documentId) + '/action',
-    post({ expectedRevision, action, confirmed }, token),
+    post(
+      {
+        expectedRevision,
+        action,
+        confirmed,
+        ...(warehouseId === undefined ? {} : { warehouseId }),
+      },
+      token,
+    ),
     signal,
   );
 }
