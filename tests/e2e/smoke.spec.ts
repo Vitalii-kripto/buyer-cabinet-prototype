@@ -9,7 +9,6 @@ const source = JSON.parse(
 const stages = [
   'received',
   'matching',
-  'offer',
   'invoiced',
   'paid',
   'preparing',
@@ -18,7 +17,6 @@ const stages = [
 const labels = [
   'Заявка получена',
   'Подбираем товары',
-  'Предложение готово',
   'Счёт выставлен',
   'Оплата получена',
   'Готовим к отгрузке',
@@ -26,7 +24,6 @@ const labels = [
 ];
 const actions = [
   'Начать подбор',
-  'Подготовить предложение',
   'Выставить счёт',
   'Подтвердить оплату',
   'Начать подготовку к отгрузке',
@@ -64,21 +61,21 @@ async function buyer(page: Page, index: number) {
     index === 0 ? '0' : '9',
   );
   await expect(summary.locator('.cabinet-payment')).toContainText(
-    index === 0 ? 'Счёта ещё нет' : index < 4 ? 'Не оплачено' : 'Оплачено',
+    index === 0 ? 'Счёта ещё нет' : index < 3 ? 'Не оплачено' : 'Оплачено',
   );
-  if (index >= 4) {
+  if (index >= 3) {
     await expect(summary.locator('.cabinet-pending')).toContainText(
-      '1 позиция остаётся в подборе',
+      'Не включено в счёт: 1',
     );
     await expect(summary.locator('.cabinet-payment')).toContainText(
       /131\s786\s₽/,
     );
   }
-  if (index === 6)
-    await expect(summary.locator('.cabinet-payment')).toContainText(
-      'Отгружены 9 позиций',
-    );
   if (index === 5)
+    await expect(summary.locator('.cabinet-payment')).toContainText(
+      'Отгружено позиций: 9',
+    );
+  if (index === 4)
     await expect(summary.locator('.cabinet-payment')).toContainText(
       'Подготовка',
     );
@@ -126,21 +123,24 @@ async function buyer(page: Page, index: number) {
   ).toBe(true);
 }
 
-async function download(page: Page) {
+async function download(
+  page: Page,
+  invoice = { filename: 'invoice-demo.pdf', sha256: pdfSha },
+) {
   await button(page).focus();
   const [file] = await Promise.all([
     page.waitForEvent('download'),
     page.keyboard.press('Enter'),
   ]);
-  expect(file.suggestedFilename()).toBe('invoice-demo.pdf');
+  expect(file.suggestedFilename()).toBe(invoice.filename);
   expect(
     createHash('sha256')
       .update(await readFile((await file.path())!))
       .digest('hex'),
-  ).toBe(pdfSha);
+  ).toBe(invoice.sha256);
 }
 
-const key = 'buyer-cabinet-v3-workspace';
+const key = 'buyer-cabinet-v3-workspace-v2';
 const identity = (page: Page) =>
   page.evaluate(
     (k) => JSON.parse(localStorage.getItem(k)!).sessionId as string,
@@ -156,10 +156,10 @@ async function employee(page: Page, i: number, events: number) {
     timeout: 10000,
   });
   await expect(panel(page)).toHaveAttribute('aria-busy', 'false');
-  await expect(panel(page).locator('.employee-history li')).toHaveCount(events);
+  await expect(page.locator('.cabinet-history ol li')).toHaveCount(events);
   await naturalCopy(page);
 }
-test('shared order, automatic sync, seven stages, keyboard, exact rows and PDF', async ({
+test('shared order, automatic sync, six stages, keyboard, exact rows and PDF', async ({
   page,
   context,
   browser,
@@ -169,10 +169,9 @@ test('shared order, automatic sync, seven stages, keyboard, exact rows and PDF',
   const errors: string[] = [];
   context.on('request', (r) => {
     const path = new URL(r.url()).pathname;
-    if (path === '/api/v1/sessions' && r.method() === 'POST') counts.create++;
+    if (path === '/api/v2/sessions' && r.method() === 'POST') counts.create++;
     if (path.endsWith('/advance') && r.method() === 'POST') counts.advance++;
-    if (path === '/api/v1/demo' || path.startsWith('/api/v1/demo/'))
-      counts.preview++;
+    if (path.startsWith('/api/v1/')) counts.preview++;
   });
   page.on('pageerror', (e) => errors.push(e.message));
   if (testInfo.project.name === 'mobile')
@@ -230,7 +229,9 @@ test('shared order, automatic sync, seven stages, keyboard, exact rows and PDF',
     expect(await identity(e)).toBe(await identity(page));
     await primary(e, 0).focus();
     const delays: number[] = [];
-    for (let i = 0; i < 6; i++) {
+    let issued = { filename: '', sha256: '' };
+    for (let i = 0; i < 5; i++) {
+      if ([1, 2, 4].includes(i)) e.once('dialog', (d) => d.accept());
       await expect(primary(e, i)).toBeFocused();
       expect(await page.evaluate(() => document.visibilityState)).toBe(
         'visible',
@@ -244,6 +245,7 @@ test('shared order, automatic sync, seven stages, keyboard, exact rows and PDF',
       ]);
       expect(response.status()).toBe(200);
       const saved = await response.json();
+      if (saved.invoice.status === 'issued') issued = saved.invoice;
       expect(saved.stage).toBe(stages[i + 1]);
       expect(saved.revision).toBe(i + 1);
       expect(saved.history.map((x: { stage: string }) => x.stage)).toEqual(
@@ -257,7 +259,7 @@ test('shared order, automatic sync, seven stages, keyboard, exact rows and PDF',
       delays.push(Date.now() - start);
       await employee(e, i + 1, i + 2);
       const next =
-        i < 5
+        i < 4
           ? primary(e, i + 1)
           : panel(e).getByRole('heading', {
               name: 'Обработка позиций счёта завершена',
@@ -268,10 +270,8 @@ test('shared order, automatic sync, seven stages, keyboard, exact rows and PDF',
         true,
       );
       await e.keyboard.press('Tab');
-      await expect(
-        panel(e).getByRole('button', { name: 'Обновить данные', exact: true }),
-      ).toBeFocused();
-      if (i < 5) {
+      await expect(next).not.toBeFocused();
+      if (i < 4) {
         await e.keyboard.press('Shift+Tab');
         await expect(next).toBeFocused();
       }
@@ -294,8 +294,8 @@ test('shared order, automatic sync, seven stages, keyboard, exact rows and PDF',
       '9 из 10',
     );
     await page.reload();
-    await buyer(page, 6);
-    await download(page);
+    await buyer(page, 5);
+    await download(page, issued);
     await other.reload();
     await buyer(other, 1);
     expect(counts.create).toBe(2);
@@ -321,13 +321,13 @@ test('responsive buyer and explicit outage recovery without fallback', async ({
         detail: { code: 'DATABASE_UNAVAILABLE', message: 'Недоступно' },
       }),
     });
-  await page.route('**/api/v1/sessions', unavailable);
+  await page.route('**/api/v2/sessions', unavailable);
   await page.goto('/');
   await expect(page.getByRole('alert')).toBeVisible();
   await expect(page.locator('[data-item-id]:visible')).toHaveCount(0);
   await expect(button(page)).toHaveCount(0);
   expect(writes).toBe(1);
-  await page.unroute('**/api/v1/sessions', unavailable);
+  await page.unroute('**/api/v2/sessions', unavailable);
   await page.getByRole('button', { name: 'Повторить', exact: true }).click();
   await buyer(page, 1);
   expect(writes).toBe(2);
@@ -340,7 +340,7 @@ test('responsive buyer and explicit outage recovery without fallback', async ({
     if (width >= 1024) await expect(table).toBeVisible();
     else await expect(table).toHaveCount(0);
   }
-  const routePattern = '**/api/v1/sessions/*';
+  const routePattern = '**/api/v2/sessions/*';
   await page.route(routePattern, unavailable);
   await expect(page.getByRole('alert')).toContainText(
     'Показаны последние полученные данные',
@@ -368,7 +368,7 @@ test('competing reset creates one record and failed reset preserves identity', a
   await employee(e, 1, 1);
   expect(creates).toBe(1);
   const before = await identity(page);
-  await context.route('**/api/v1/sessions', (r) =>
+  await context.route('**/api/v2/sessions', (r) =>
     r.fulfill({
       status: 503,
       contentType: 'application/json',
@@ -385,11 +385,11 @@ test('competing reset creates one record and failed reset preserves identity', a
   expect(await identity(page)).toBe(before);
   expect(await identity(e)).toBe(before);
   expect(creates).toBe(2);
-  await context.unroute('**/api/v1/sessions');
+  await context.unroute('**/api/v2/sessions');
   let release!: () => void, entered!: () => void;
   const gate = new Promise<void>((r) => (release = r)),
     started = new Promise<void>((r) => (entered = r));
-  await context.route('**/api/v1/sessions', async (r) => {
+  await context.route('**/api/v2/sessions', async (r) => {
     const response = await r.fetch();
     entered();
     await gate;
@@ -409,7 +409,7 @@ test('competing reset creates one record and failed reset preserves identity', a
   expect(creates).toBe(3);
   expect(await identity(page)).toBe(await identity(e));
   expect(await identity(page)).not.toBe(before);
-  await context.unroute('**/api/v1/sessions');
+  await context.unroute('**/api/v2/sessions');
 });
 test('malformed workspace requires explicit reopening, no implicit overwrite', async ({
   page,
@@ -431,4 +431,121 @@ test('malformed workspace requires explicit reopening, no implicit overwrite', a
     .click();
   await buyer(page, 1);
   expect(creates).toBe(1);
+});
+
+test('employee changes quantity and price, adds and removes goods, issues and reissues PDF', async ({
+  page,
+  context,
+}, testInfo) => {
+  test.setTimeout(120000);
+  const e = await context.newPage();
+  if (testInfo.project.name === 'mobile') {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await e.setViewportSize({ width: 320, height: 700 });
+  }
+  const errors: string[] = [];
+  page.on('pageerror', (x) => errors.push(x.name));
+  e.on('pageerror', (x) => errors.push(x.name));
+  const btn = (name: string) => e.getByRole('button', { name, exact: true });
+  const dialog = e.getByRole('dialog');
+  const save = async () => {
+    await dialog
+      .getByRole('button', { name: 'Сохранить', exact: true })
+      .click();
+    await expect(dialog).toBeHidden();
+  };
+  const total = async (p: Page, kop: number) =>
+    await expect(p.locator('.cabinet-total')).toHaveText(rub(kop), {
+      timeout: 8000,
+    });
+  const rows = (p: Page) => p.locator('[data-item-id]:visible');
+  await Promise.all([page.goto('/'), e.goto('/#/employee')]);
+  await buyer(page, 1);
+  await employee(e, 1, 1);
+  await expect(rows(e)).toHaveCount(10);
+  await download(e);
+  await btn('Редактировать позицию 1').click();
+  await dialog.getByLabel('Количество', { exact: true }).fill('9');
+  await dialog.getByLabel('Цена за единицу, ₽').fill('2039');
+  await save();
+  await total(e, 13383300);
+  await total(page, 13383300);
+  await expect(button(page)).toHaveCount(0);
+  await expect(button(e)).toHaveCount(0);
+  await btn('Добавить товар').click();
+  await dialog.getByLabel('Наименование товара').fill('Муфта контрольная');
+  await dialog.getByLabel('Количество', { exact: true }).fill('2');
+  await dialog.getByLabel('Единица измерения').fill('шт');
+  await save();
+  await expect(rows(e)).toHaveCount(11);
+  await expect(rows(page)).toHaveCount(11, { timeout: 8000 });
+  const added = rows(e).filter({ hasText: 'Муфта контрольная' });
+  const id = await added.getAttribute('data-item-id');
+  expect(id).not.toBeNull();
+  await btn('Редактировать позицию ' + id).click();
+  await dialog.getByLabel('Предложение подобрано').check();
+  await dialog.getByLabel('Товар поставщика').fill('Муфта поставщика');
+  await dialog.getByLabel('Артикул').fill('C4-CHECK');
+  await dialog.getByLabel('Цена за единицу, ₽').fill('125,50');
+  await save();
+  await total(page, 13408400);
+  await btn('Редактировать позицию ' + id).click();
+  await dialog.getByLabel('Предложение подобрано').uncheck();
+  await save();
+  await total(page, 13383300);
+  await btn('Удалить позицию ' + id).click();
+  await dialog
+    .getByRole('button', { name: 'Удалить позицию', exact: true })
+    .click();
+  await expect(dialog).toBeHidden();
+  await expect(rows(page)).toHaveCount(10, { timeout: 8000 });
+  async function act(name: string, suffix: string) {
+    e.once('dialog', (d) => d.accept());
+    const [r] = await Promise.all([
+      e.waitForResponse(
+        (x) => x.url().endsWith(suffix) && x.request().method() === 'POST',
+      ),
+      btn(name).click(),
+    ]);
+    expect(r.status()).toBe(200);
+    return await r.json();
+  }
+  const first = await act('Выставить счёт', '/advance');
+  expect(first.invoice.totalKopecks).toBe(13383300);
+  await expect(page.locator('#processing-heading')).toHaveText(labels[2], {
+    timeout: 8000,
+  });
+  await download(e, first.invoice);
+  await download(page, first.invoice);
+  await expect(btn('Редактировать позицию 1')).toHaveCount(0);
+  const revoked = await act('Отозвать счёт', '/invoice/cancel');
+  expect(revoked.documents[0].cancelledAt).not.toBeNull();
+  await expect(page.locator('#processing-heading')).toHaveText(labels[1], {
+    timeout: 8000,
+  });
+  await expect(button(page)).toHaveCount(0);
+  await btn('Редактировать позицию 1').click();
+  await dialog.getByLabel('Количество', { exact: true }).fill('10');
+  await save();
+  await total(page, 13587200);
+  const second = await act('Выставить счёт', '/advance');
+  expect(second.invoice.totalKopecks).toBe(13587200);
+  expect(second.invoice.documentId).not.toBe(first.invoice.documentId);
+  expect(second.invoice.sha256).not.toBe(first.invoice.sha256);
+  await expect(page.locator('#processing-heading')).toHaveText(labels[2], {
+    timeout: 8000,
+  });
+  await download(page, second.invoice);
+  await act('Подтвердить оплату', '/advance');
+  await expect(page.locator('#processing-heading')).toHaveText(labels[3], {
+    timeout: 8000,
+  });
+  await expect(btn('Отозвать счёт')).toHaveCount(0);
+  await expect(btn('Добавить товар')).toHaveCount(0);
+  await expect(btn('Редактировать позицию 1')).toHaveCount(0);
+  await page.reload();
+  await total(page, 13587200);
+  await page.locator('.cabinet-history summary').click();
+  await expect(page.getByText('Счёт отозван', { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
 });

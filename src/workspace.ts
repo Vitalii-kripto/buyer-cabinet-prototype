@@ -2,7 +2,7 @@ import { createSession } from './api';
 import { sessionCredentialsSchema } from './types';
 import type { SessionCredentials } from './types';
 
-export const workspaceKey = 'buyer-cabinet-v3-workspace';
+export const workspaceKey = 'buyer-cabinet-v3-workspace-v2';
 const lockName = workspaceKey + ':provision';
 export class WorkspaceError extends Error {
   constructor(

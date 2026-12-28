@@ -2,39 +2,6 @@ import { Download, FileText } from 'lucide-react';
 import { moneyText } from '../order-format';
 import type { Snapshot } from '../api';
 import { paymentText } from '../presentation';
-const rules = new Intl.PluralRules('ru-RU');
-function pendingMessage(snapshot: Snapshot) {
-  const v = snapshot.view,
-    form = rules.select(v.pending);
-  const subject =
-    v.pending +
-    ' ' +
-    (form === 'one' ? 'позиция' : form === 'few' ? 'позиции' : 'позиций');
-  const singular = form === 'one';
-  if (v.matched === 0)
-    return 'Все позиции ожидают подбора. Сумма появится после уточнения цен.';
-  if (v.paymentStatus === 'paid') {
-    const scope =
-      v.fulfillmentStatus === 'shipped'
-        ? 'оплату и отгрузку'
-        : v.fulfillmentStatus === 'preparing'
-          ? 'оплату и подготовку к отгрузке'
-          : 'оплаченный счёт';
-    return (
-      subject +
-      (singular
-        ? ' остаётся в подборе и не входит в '
-        : ' остаются в подборе и не входят в ') +
-      scope +
-      '.'
-    );
-  }
-  return (
-    subject +
-    (singular ? ' пока не включена' : ' пока не включены') +
-    ' в сумму. Итог всей заявки может измениться после подбора.'
-  );
-}
 export default function InvoiceSummary({
   snapshot,
   disabled,
@@ -49,15 +16,14 @@ export default function InvoiceSummary({
   onDownload: () => void;
 }) {
   const { view, invoice } = snapshot;
+  const pending = view.pending;
   return (
     <section
       className="cabinet-panel cabinet-invoice"
       aria-labelledby="invoice-heading"
     >
       <h2 id="invoice-heading" className="cabinet-eyebrow">
-        {view.paymentStatus === 'paid'
-          ? 'Сумма счёта'
-          : 'Предварительная сумма'}
+        {invoice.status === 'issued' ? 'Сумма счёта' : 'Предварительная сумма'}
       </h2>
       <p
         className={
@@ -69,23 +35,37 @@ export default function InvoiceSummary({
           ? 'Ещё не рассчитана'
           : moneyText(view.totalKopecks)}
       </p>
-      {view.paymentStatus === 'paid' && (
+      {invoice.status === 'issued' && (
         <p className="cabinet-description cabinet-invoice-scope">
-          За {view.matched} из {view.count} позиций
+          За {invoice.matched} из {view.count} позиций
         </p>
       )}
       <div className="cabinet-progress-block">
         <p className="cabinet-progress-label">
           Подобрано {view.matched} из {view.count} позиций
         </p>
-        <progress
-          className="cabinet-progress"
-          value={view.matched}
-          max={view.count}
-          aria-label="Подобрано позиций"
-        />
-        {view.pending > 0 && (
-          <p className="cabinet-pending">{pendingMessage(snapshot)}</p>
+        {view.count > 0 ? (
+          <progress
+            className="cabinet-progress"
+            value={view.matched}
+            max={view.count}
+            aria-label="Подобрано позиций"
+          />
+        ) : (
+          <p className="cabinet-description">В заявке пока нет позиций.</p>
+        )}
+        {pending > 0 && (
+          <p className="cabinet-pending">
+            {view.matched === 0
+              ? 'Все позиции ожидают подбора. Сумма появится после уточнения цен.'
+              : invoice.status === 'issued'
+                ? 'Не включено в счёт: ' +
+                  pending +
+                  '. Эти позиции не входят в оплату и отгрузку.'
+                : 'Не включено в предварительную сумму: ' +
+                  pending +
+                  '. Итог может измениться после подбора.'}
+          </p>
         )}
       </div>
       <dl className="cabinet-payment">
@@ -103,7 +83,7 @@ export default function InvoiceSummary({
           <dt>Отгрузка</dt>
           <dd>
             {view.fulfillmentStatus === 'shipped'
-              ? 'Отгружены ' + view.matched + ' позиций'
+              ? 'Отгружено позиций: ' + view.matched
               : view.fulfillmentStatus === 'preparing'
                 ? 'Подготовка'
                 : 'Не начата'}
@@ -116,10 +96,24 @@ export default function InvoiceSummary({
             <div className="cabinet-document-title">
               <FileText size={20} aria-hidden="true" />
               <div>
-                <p>Счёт {invoice.number} · PDF</p>
-                <span>
-                  За {view.matched} из {view.count} позиций
-                </span>
+                <p>
+                  {invoice.status === 'preliminary'
+                    ? 'Предварительный счёт '
+                    : 'Счёт '}
+                  {invoice.number} · PDF
+                </p>
+                <span>Позиций: {invoice.matched}</span>
+                {invoice.issuedAt && (
+                  <span>
+                    Выставлен{' '}
+                    <time dateTime={invoice.issuedAt}>
+                      {new Date(invoice.issuedAt).toLocaleString('ru-RU', {
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                      })}
+                    </time>
+                  </span>
+                )}
               </div>
             </div>
             <p className="cabinet-training-note">Не для оплаты</p>
@@ -129,7 +123,7 @@ export default function InvoiceSummary({
               disabled={disabled || busy}
               onClick={onDownload}
             >
-              <Download size={18} aria-hidden="true" />{' '}
+              <Download size={18} aria-hidden="true" />
               {busy ? 'Скачиваем счёт…' : 'Скачать счёт (PDF)'}
             </button>
             {error && (
@@ -142,7 +136,11 @@ export default function InvoiceSummary({
           <>
             <p className="cabinet-document-unavailable">Счёт пока недоступен</p>
             <p className="cabinet-description">
-              Сначала необходимо подобрать товары и уточнить цены.
+              {view.count === 0
+                ? 'Добавьте позиции для дальнейшей обработки.'
+                : view.matched === 0
+                  ? 'Сначала необходимо подобрать товары и уточнить цены.'
+                  : 'Счёт будет доступен после выставления.'}
             </p>
           </>
         )}

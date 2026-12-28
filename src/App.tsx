@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { Package, ExternalLink } from 'lucide-react';
-import { ApiError, advance, downloadInvoice, getSession } from './api';
-import type { Snapshot } from './api';
+import {
+  ApiError,
+  advance,
+  downloadInvoice,
+  getSession,
+  addItem,
+  editItem,
+  removeItem,
+  cancelInvoice,
+} from './api';
+import type { Snapshot, AddItemInput, PatchItemInput } from './api';
 import { stageIds, stageLabels } from './types';
 import {
   openWorkspace,
@@ -18,12 +27,14 @@ import InvoiceSummary from './components/InvoiceSummary';
 import PayerDetails from './components/PayerDetails';
 import Positions from './components/Positions';
 import EmployeePanel from './components/EmployeePanel';
+import EventHistory from './components/EventHistory';
 
 type Role = 'buyer' | 'employee';
 const roleFromHash = (): Role =>
   location.hash === '#/employee' ? 'employee' : 'buyer';
 const unavailable = (e: unknown) =>
-  e instanceof ApiError && (e.status === 401 || e.status === 404);
+  e instanceof ApiError &&
+  (e.status === 401 || (e.status === 404 && e.code !== 'ITEM_NOT_FOUND'));
 const workspaceMessage = (e: unknown) =>
   e instanceof WorkspaceError
     ? e.kind === 'unsupported'
@@ -320,10 +331,17 @@ function OrderWorkspace({
     if (
       previous &&
       (next.revision < previous.revision ||
-        (next.revision === previous.revision && next.stage !== previous.stage))
+        (next.revision === previous.revision &&
+          JSON.stringify(next) !== JSON.stringify(previous)))
     )
       throw new ApiError(409, 'STALE_RESPONSE');
     if (!previous || next.revision !== previous.revision) {
+      if (
+        previous &&
+        (previous.revision !== next.revision ||
+          previous.invoice.sha256 !== next.invoice.sha256)
+      )
+        cancelDownload();
       snapshotRef.current = next;
       setSnapshot(next);
       setNotice(
@@ -341,7 +359,13 @@ function OrderWorkspace({
   }
   // A routine poll does not invalidate confirmed content while in flight; failure does.
   async function refresh(explicit = false) {
-    if (!valid() || readRef.current || writeRef.current || resetRef.current)
+    if (
+      !valid() ||
+      readRef.current ||
+      writeRef.current ||
+      downloadRef.current ||
+      resetRef.current
+    )
       return;
     const controller = new AbortController();
     readRef.current = controller;
@@ -420,7 +444,11 @@ function OrderWorkspace({
   useEffect(() => {
     if (!resetting && !snapshotRef.current) void refreshRef.current(true);
   }, [resetting]);
-  async function next() {
+  async function mutate(
+    expectedRevision: number,
+    perform: (before: Snapshot, signal: AbortSignal) => Promise<Snapshot>,
+    verifyResult: (before: Snapshot, next: Snapshot) => boolean,
+  ): Promise<boolean> {
     const before = snapshotRef.current;
     if (
       role !== 'employee' ||
@@ -429,12 +457,18 @@ function OrderWorkspace({
       staleRef.current ||
       denied ||
       resetRef.current ||
-      writeRef.current ||
-      before.stage === 'shipped'
+      writeRef.current
     )
-      return;
+      return false;
+    if (before.revision !== expectedRevision) {
+      markStale(
+        'Заявка изменилась. Обновите данные и проверьте черновик перед повторным сохранением.',
+      );
+      return false;
+    }
     readRef.current?.abort();
     readRef.current = null;
+    cancelDownload();
     const controller = new AbortController();
     writeRef.current = controller;
     setBusy(true);
@@ -442,28 +476,39 @@ function OrderWorkspace({
     staleRef.current = true;
     setFresh(false);
     try {
-      const result = await advance(
-        credentials.sessionId,
-        credentials.employeeToken,
-        before.revision,
-        controller.signal,
-      );
-      if (controller.signal.aborted || !valid()) return;
-      if (stageIds.indexOf(result.stage) !== stageIds.indexOf(before.stage) + 1)
+      const result = await perform(before, controller.signal);
+      if (controller.signal.aborted || !valid()) return false;
+      if (!verifyResult(before, result))
         throw new ApiError(502, 'INVALID_RESPONSE');
       accept(result);
+      return true;
     } catch (e) {
-      if (controller.signal.aborted || !valid()) return;
+      if (controller.signal.aborted || !valid()) return false;
       if (unavailable(e)) {
         expireRef.current();
-        return;
+        return false;
       }
       if (e instanceof ApiError && e.status === 403) setDenied(true);
-      markStale(
-        e instanceof ApiError && e.status === 409
-          ? 'Состояние заявки изменилось. Обновите данные перед следующим действием.'
-          : 'Не удалось подтвердить изменение. Обновите данные, чтобы проверить результат.',
-      );
+      if (e instanceof ApiError && e.status === 422) {
+        // Provider explicitly rejected input; no optimistic update. Keep draft editable.
+        staleRef.current = false;
+        setFresh(true);
+        setError(
+          e.code === 'AMOUNT_LIMIT'
+            ? 'Сумма превышает допустимый предел. Исправьте данные.'
+            : e.code === 'UNSUPPORTED_TEXT'
+              ? 'В тексте есть символы, недоступные для печати в счёте. Исправьте данные.'
+              : 'Проверьте введённые данные. Изменения не сохранены.',
+        );
+      } else
+        markStale(
+          e instanceof ApiError && e.code === 'ITEM_NOT_FOUND'
+            ? 'Позиция не найдена. Обновите данные, затем проверьте черновик.'
+            : e instanceof ApiError && e.status === 409
+              ? 'Состояние заявки изменилось или действие недоступно. Обновите данные перед следующим действием.'
+              : 'Не удалось подтвердить изменение. Обновите данные, чтобы проверить результат.',
+        );
+      return false;
     } finally {
       if (writeRef.current === controller) {
         writeRef.current = null;
@@ -471,17 +516,161 @@ function OrderWorkspace({
       }
     }
   }
+  const editable = (s: Snapshot) =>
+    s.stage === 'received' || s.stage === 'matching';
+  function eventIs(s: Snapshot, type: string, itemId?: number) {
+    const last = s.history.at(-1);
+    return (
+      last?.type === type &&
+      (itemId === undefined ||
+        ('itemId' in last.details && last.details.itemId === itemId))
+    );
+  }
+  function onAdd(input: AddItemInput, revision: number) {
+    const before = snapshotRef.current;
+    if (!before || !editable(before)) return Promise.resolve(false);
+    return mutate(
+      revision,
+      (s, signal) =>
+        addItem(
+          credentials.sessionId,
+          credentials.employeeToken,
+          input,
+          s.revision,
+          signal,
+        ),
+      (s, n) =>
+        n.stage === s.stage &&
+        eventIs(n, 'item_added') &&
+        n.view.count === s.view.count + 1,
+    );
+  }
+  function onEdit(id: number, input: PatchItemInput, revision: number) {
+    const before = snapshotRef.current;
+    if (!before || !editable(before)) return Promise.resolve(false);
+    return mutate(
+      revision,
+      (s, signal) =>
+        editItem(
+          credentials.sessionId,
+          credentials.employeeToken,
+          id,
+          input,
+          s.revision,
+          signal,
+        ),
+      (s, n) =>
+        n.stage === s.stage &&
+        n.view.count === s.view.count &&
+        (n.revision === s.revision
+          ? JSON.stringify(n) === JSON.stringify(s)
+          : eventIs(n, 'item_updated', id)),
+    );
+  }
+  function onRemove(id: number, revision: number) {
+    const before = snapshotRef.current;
+    if (!before || !editable(before)) return Promise.resolve(false);
+    return mutate(
+      revision,
+      (s, signal) =>
+        removeItem(
+          credentials.sessionId,
+          credentials.employeeToken,
+          id,
+          s.revision,
+          signal,
+        ),
+      (s, n) =>
+        n.stage === s.stage &&
+        eventIs(n, 'item_removed', id) &&
+        n.view.count === s.view.count - 1 &&
+        !n.view.items.some((i) => i.id === id),
+    );
+  }
+  async function next() {
+    const before = snapshotRef.current;
+    if (
+      !before ||
+      before.stage === 'shipped' ||
+      writeRef.current ||
+      staleRef.current ||
+      resetRef.current ||
+      denied ||
+      !valid()
+    )
+      return;
+    if (before.stage === 'matching' && before.view.matched === 0) return;
+    const confirmation =
+      before.stage === 'matching'
+        ? 'Выставить счёт по подобранным позициям? Редактирование будет недоступно до отзыва неоплаченного счёта.'
+        : before.stage === 'invoiced'
+          ? 'Подтвердить оплату позиций счёта? Реальный платёж не выполняется.'
+          : before.stage === 'preparing'
+            ? 'Отметить отгрузку позиций счёта? Реальная отгрузка не выполняется.'
+            : null;
+    if (confirmation && !window.confirm(confirmation)) return;
+    await mutate(
+      before.revision,
+      (s, signal) =>
+        advance(
+          credentials.sessionId,
+          credentials.employeeToken,
+          s.revision,
+          confirmation !== null,
+          signal,
+        ),
+      (s, n) =>
+        stageIds.indexOf(n.stage) === stageIds.indexOf(s.stage) + 1 &&
+        eventIs(n, s.stage === 'matching' ? 'invoice_issued' : 'stage_changed'),
+    );
+  }
+  async function revoke() {
+    const before = snapshotRef.current;
+    if (
+      !before ||
+      before.stage !== 'invoiced' ||
+      writeRef.current ||
+      staleRef.current ||
+      resetRef.current ||
+      denied ||
+      !valid()
+    )
+      return;
+    if (
+      !window.confirm(
+        'Отозвать неоплаченный счёт? Он останется в истории, а заявка вернётся к подбору товаров.',
+      )
+    )
+      return;
+    await mutate(
+      before.revision,
+      (s, signal) =>
+        cancelInvoice(
+          credentials.sessionId,
+          credentials.employeeToken,
+          s.revision,
+          signal,
+        ),
+      (_s, n) =>
+        n.stage === 'matching' &&
+        eventIs(n, 'invoice_cancelled') &&
+        n.invoice.status === 'unavailable',
+    );
+  }
   async function download() {
     const before = snapshotRef.current;
     if (
-      role !== 'buyer' ||
       !before ||
       !valid() ||
       staleRef.current ||
       downloadRef.current ||
+      writeRef.current ||
+      resetRef.current ||
       !before.view.invoiceAvailable
     )
       return;
+    readRef.current?.abort();
+    readRef.current = null;
     const controller = new AbortController();
     downloadRef.current = controller;
     setDownloadBusy(true);
@@ -489,9 +678,14 @@ function OrderWorkspace({
     try {
       await downloadInvoice(
         before,
-        credentials.readerToken,
+        role === 'buyer' ? credentials.readerToken : credentials.employeeToken,
         controller.signal,
-        () => valid() && !staleRef.current,
+        () =>
+          valid() &&
+          !staleRef.current &&
+          !resetRef.current &&
+          snapshotRef.current?.revision === before.revision &&
+          snapshotRef.current?.invoice.sha256 === before.invoice.sha256,
       );
       if (!controller.signal.aborted && valid())
         setNotice('Файл передан браузеру.');
@@ -536,6 +730,15 @@ function OrderWorkspace({
         )}
       </>
     );
+  const invoicePanel = (
+    <InvoiceSummary
+      snapshot={snapshot}
+      disabled={!fresh || busy || resetting}
+      busy={downloadBusy}
+      error={downloadError}
+      onDownload={() => void download()}
+    />
+  );
   return (
     <>
       <div className="cabinet-heading">
@@ -561,8 +764,20 @@ function OrderWorkspace({
               onDismissResetError();
               void refresh(true);
             }}
-            onReset={onReset}
+            onReset={() => {
+              if (!writeRef.current && !resetRef.current) {
+                cancelDownload();
+                onReset();
+              }
+            }}
+            onAddItem={onAdd}
+            onEditItem={onEdit}
+            onRemoveItem={onRemove}
+            onCancelInvoice={() => void revoke()}
+            invoicePanel={invoicePanel}
           />
+          <PayerDetails payer={snapshot.payer} />
+          <EventHistory snapshot={snapshot} />
         </>
       ) : (
         <>
@@ -582,26 +797,16 @@ function OrderWorkspace({
           <div className="cabinet-content">
             <div className="cabinet-overview">
               <StatusOverview snapshot={snapshot} />
-              <InvoiceSummary
-                snapshot={snapshot}
-                disabled={!fresh || busy}
-                busy={downloadBusy}
-                error={downloadError}
-                onDownload={() => void download()}
-              />
+              {invoicePanel}
             </div>
             <StageTimeline
               snapshot={snapshot}
               open={timelineOpen}
               onToggle={() => setTimelineOpen((v) => !v)}
             />
-            {snapshot.view.paymentStatus === 'paid' && (
-              <p className="cabinet-stale">
-                Указаны сроки по первоначальному предложению.
-              </p>
-            )}
             <Positions items={snapshot.view.items} />
             <PayerDetails payer={snapshot.payer} />
+            <EventHistory snapshot={snapshot} />
           </div>
         </>
       )}

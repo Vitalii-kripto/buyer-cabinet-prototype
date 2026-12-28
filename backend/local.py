@@ -34,6 +34,24 @@ def seed(env):
 
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command in ("c4-init", "c4-test", "c4-http-test", "c4-serve"):
+        # C4 uses the specifically authorized isolated database and port.
+        db = "buyer_cabinet_c4_dev1"
+        env = local_env(db)
+        if command == "c4-init":
+            probe = subprocess.run(["docker", "exec", "buyer-cabinet-v2-db", "psql", "-U", "buyer", "-d", "buyer_cabinet", "-Atc", "SELECT 1 FROM pg_database WHERE datname='buyer_cabinet_c4_dev1'"], check=True, capture_output=True, text=True)
+            if probe.stdout.strip() != "1":
+                call(["docker", "exec", "buyer-cabinet-v2-db", "createdb", "-U", "buyer", db])
+            migrate(env)
+            seed(env)
+        elif command == "c4-test":
+            call([sys.executable, "-X", "utf8", "-m", "pytest", "-q", "tests/test_api.py"], env)
+            call([sys.executable, "-X", "utf8", "-m", "pytest", "-q", "tests/test_v2.py"], env)
+        elif command == "c4-http-test":
+            call([sys.executable, "-X", "utf8", "tests/c4_http_restart.py"], env)
+        else:
+            call([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8001"], env)
+        return
     env = local_env()
     compose = ["docker", "compose", "--env-file", ".env.local"]
     if command == "up":
@@ -54,7 +72,7 @@ def main():
         seed(test_env)
         call([sys.executable, "-m", "pytest", "-q", *sys.argv[2:]], test_env)
     else:
-        raise SystemExit("Usage: local.py up|migrate|seed|serve|test")
+        raise SystemExit("Usage: local.py up|migrate|seed|serve|test|c4-init|c4-test|c4-http-test|c4-serve")
 
 
 if __name__ == "__main__":

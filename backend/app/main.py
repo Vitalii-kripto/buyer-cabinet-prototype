@@ -1,29 +1,23 @@
 """Versioned HTTP API. All session mutations and events commit in one transaction."""
-import hashlib
 import logging
-import re
 import secrets
 from datetime import timedelta, timezone
-from typing import Annotated
-from uuid import UUID, uuid4
+from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from .db import ConfigurationError, engine, history, sessions
-from .domain import DomainError, NUMBER, STAGES, checked_bytes, load_order, snapshot, unavailable
+from .domain import DomainError, NUMBER, STAGES, load_order, snapshot, unavailable
 from .schemas import Advance, CreateSession, Health, SessionCreated, Snapshot, Stage
 
 app = FastAPI(title="Кабинет покупателя — учебный API", version="2.0", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
 log = logging.getLogger("buyer.api")
 PREFIX = "/api/v1"
-CAPACITY = 500
-bearer = HTTPBearer(auto_error=False)
-Credentials = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
+from .session_common import CAPACITY, Credentials, authorized, digest, now, pdf_response
 
 
 def error_response(status, code, message):
@@ -65,57 +59,15 @@ async def internal_error(request, exc):
     return error_response(500, "INTERNAL_ERROR", "Внутренняя ошибка сервиса.")
 
 
-def now(conn):
-    return conn.scalar(select(func.clock_timestamp())).astimezone(timezone.utc)
-
-
-def digest(token):
-    return hashlib.sha256(token.encode("ascii")).hexdigest()
-
-
-def denied():
-    return DomainError(401, "INVALID_CAPABILITY", "Недействительный или истёкший доступ.")
-
-
-def authorized(conn, session_id, credentials, *, write=False):
-    if credentials is None or not re.fullmatch(r"[A-Za-z0-9_-]{43}", credentials.credentials):
-        raise denied()
-    try:
-        sid = UUID(session_id)
-    except (ValueError, AttributeError):
-        raise denied() from None
-    # Share-lock read snapshots, exclusive lock mutation: row and history are consistent.
-    row = conn.execute(select(sessions).where(sessions.c.id == sid).with_for_update(read=not write)).mappings().one_or_none()
-    if row is None:
-        raise denied()
-    h = digest(credentials.credentials)
-    employee = secrets.compare_digest(h, row["employee_hash"])
-    reader = secrets.compare_digest(h, row["reader_hash"])
-    if not (employee or reader) or row["expires_at"] <= now(conn):
-        raise denied()
-    if write and not employee:
-        raise DomainError(403, "READ_ONLY", "Доступ только для чтения.")
-    return row
-
-
 def session_snapshot(conn, row, order=None):
     events = conn.execute(select(history).where(history.c.session_id == row["id"]).order_by(history.c.revision)).mappings().all()
     # Reject inconsistent persistence instead of showing a fabricated history.
-    if row["order_number"] != NUMBER or len(events) != row["revision"] + 1 or not events or events[-1]["stage"] != row["stage"]:
+    if row["workflow_version"] != 1 or row["order_number"] != NUMBER or len(events) != row["revision"] + 1 or not events or events[-1]["stage"] != row["stage"]:
         raise unavailable()
     first = STAGES.index(events[0]["stage"])
     if first not in (0, 1) or any(e["revision"] != n or first + n >= len(STAGES) or e["stage"] != STAGES[first + n] for n, e in enumerate(events)):
         raise unavailable()
     return snapshot(order or load_order(conn), row["stage"], row, events)
-
-
-def pdf_response(stage):
-    if stage == "received":
-        raise DomainError(409, "INVOICE_UNAVAILABLE", "Счёт пока недоступен.")
-    content = checked_bytes("invoice-demo.pdf")
-    if len(content) != 79481:
-        raise unavailable()
-    return Response(content, media_type="application/pdf", headers={"Content-Disposition": 'attachment; filename="invoice-demo.pdf"'})
 
 
 @app.get(PREFIX + "/health", response_model=Health)
@@ -200,3 +152,8 @@ def session_invoice(sessionId: str, credentials: Credentials):
         row = authorized(conn, sessionId, credentials)
         load_order(conn)
         return pdf_response(row["stage"])
+
+
+# Register additive API after shared auth and legacy route definitions.
+from .v2 import router as v2_router
+app.include_router(v2_router)

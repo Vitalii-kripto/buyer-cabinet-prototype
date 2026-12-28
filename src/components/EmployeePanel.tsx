@@ -1,7 +1,16 @@
-import { useEffect, useRef } from 'react';
-import type { Snapshot, Stage } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import type {
+  Snapshot,
+  Stage,
+  Item,
+  AddItemInput,
+  PatchItemInput,
+} from '../api';
+import type { ReactNode } from 'react';
+import Positions from './Positions';
+import ItemEditor from './ItemEditor';
+import type { EditDraft } from './ItemEditor';
 import { moneyText } from '../order-format';
-import { paymentText } from '../presentation';
 import './employee.css';
 
 type EmployeePanelProps = {
@@ -11,25 +20,27 @@ type EmployeePanelProps = {
   onAdvance: () => void;
   onRefresh: () => void;
   onReset: () => void;
+  onAddItem: (
+    input: AddItemInput,
+    expectedRevision: number,
+  ) => Promise<boolean>;
+  onEditItem: (
+    itemId: number,
+    input: PatchItemInput,
+    expectedRevision: number,
+  ) => Promise<boolean>;
+  onRemoveItem: (itemId: number, expectedRevision: number) => Promise<boolean>;
+  onCancelInvoice: () => void;
+  invoicePanel: ReactNode;
 };
 
 const nextAction: Record<Exclude<Stage, 'shipped'>, string> = {
   received: 'Начать подбор',
-  matching: 'Подготовить предложение',
-  offer: 'Выставить счёт',
+  matching: 'Выставить счёт',
   invoiced: 'Подтвердить оплату',
   paid: 'Начать подготовку к отгрузке',
   preparing: 'Отметить отгрузку',
 };
-
-const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
-  day: '2-digit',
-  month: '2-digit',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-});
 
 function StepList({ snapshot }: { snapshot: Snapshot }) {
   const index = snapshot.stages.findIndex(
@@ -70,101 +81,6 @@ function StepList({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
-function FinancialSummary({ snapshot }: { snapshot: Snapshot }) {
-  const { view, stage } = snapshot;
-  const paid = view.paymentStatus === 'paid';
-  const fulfillment =
-    view.fulfillmentStatus === 'shipped'
-      ? `Отгружены ${view.matched} из ${view.count} позиций`
-      : view.fulfillmentStatus === 'preparing'
-        ? `Подготовка ${view.matched} позиций`
-        : 'Не начата';
-  const pending =
-    stage === 'shipped'
-      ? '1 позиция остаётся в подборе и не включена в оплату и отгрузку.'
-      : stage === 'preparing'
-        ? '1 позиция остаётся в подборе, не оплачена и не включена в подготовку к отгрузке.'
-        : paid
-          ? '1 позиция остаётся в подборе и не входит в оплаченный счёт.'
-          : stage === 'received'
-            ? 'Все позиции ожидают подбора. Сумма ещё не рассчитана.'
-            : '1 позиция пока не включена в сумму. Итог всей заявки может измениться после подбора.';
-  return (
-    <section
-      className="employee-card employee-financial"
-      aria-labelledby="employee-finance-title"
-    >
-      <h2 id="employee-finance-title">
-        {paid ? 'Сумма счёта' : 'Предварительная сумма'}
-      </h2>
-      <p className="employee-amount">
-        {view.totalKopecks === null
-          ? 'Сумма ещё не рассчитана'
-          : moneyText(view.totalKopecks)}
-      </p>
-      {paid && (
-        <p className="employee-muted">
-          За {view.matched} из {view.count} позиций
-        </p>
-      )}
-      <p className="employee-count">
-        Подобрано {view.matched} из {view.count}
-      </p>
-      <progress
-        className="employee-progress"
-        aria-label="Подобрано позиций"
-        max={view.count}
-        value={view.matched}
-      />
-      <dl className="employee-facts">
-        <div>
-          <dt>Оплата</dt>
-          <dd>{paymentText(view)}</dd>
-        </div>
-        {view.paidKopecks !== null && (
-          <div>
-            <dt>Оплачено</dt>
-            <dd>{moneyText(view.paidKopecks)}</dd>
-          </div>
-        )}
-        <div>
-          <dt>Отгрузка</dt>
-          <dd>{fulfillment}</dd>
-        </div>
-      </dl>
-      {view.pending > 0 && <p className="employee-warning">{pending}</p>}
-    </section>
-  );
-}
-
-function History({ snapshot }: { snapshot: Snapshot }) {
-  return (
-    <section className="employee-card" aria-labelledby="employee-history-title">
-      <h2 id="employee-history-title">История заявки</h2>
-      <p className="employee-muted">Время указано местное.</p>
-      {snapshot.history.length === 0 ? (
-        <p>Записей истории пока нет.</p>
-      ) : (
-        <ol className="employee-history" role="list">
-          {snapshot.history.map((entry) => (
-            <li key={entry.revision}>
-              <div>
-                <strong>
-                  {snapshot.stages.find((stage) => stage.id === entry.stage)
-                    ?.label ?? entry.stage}
-                </strong>
-              </div>
-              <time dateTime={entry.at}>
-                {dateFormatter.format(new Date(entry.at))}
-              </time>
-            </li>
-          ))}
-        </ol>
-      )}
-    </section>
-  );
-}
-
 export default function EmployeePanel({
   snapshot,
   busy,
@@ -172,7 +88,15 @@ export default function EmployeePanel({
   onAdvance,
   onRefresh,
   onReset,
+  onAddItem,
+  onEditItem,
+  onRemoveItem,
+  onCancelInvoice,
+  invoicePanel,
 }: EmployeePanelProps) {
+  const [draft, setDraft] = useState<EditDraft | null>(null);
+  const positionsHeading = useRef<HTMLDivElement>(null);
+  const editorTrigger = useRef<HTMLElement | null>(null);
   const terminalHeading = useRef<HTMLHeadingElement>(null);
   const advanceButton = useRef<HTMLButtonElement>(null);
   // A disabled native button can lose focus to BODY while the POST is pending.
@@ -186,6 +110,19 @@ export default function EmployeePanel({
   const stage = session.stage;
   const sessionId = session.sessionId;
   const revision = session.revision;
+  const editable = stage === 'received' || stage === 'matching';
+  const blocked = busy || error !== null;
+  const activeDraft = draft?.sessionId === sessionId ? draft : null;
+  const cannotIssue = stage === 'matching' && session.view.matched === 0;
+  const openEditor = (kind: EditDraft['kind'], item: Item | null) => {
+    if (!editable || blocked) return;
+    pendingFocus.current = null;
+    editorTrigger.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    setDraft({ sessionId, revision, stage, item, kind });
+  };
 
   useEffect(() => {
     const cancel = () => {
@@ -278,8 +215,9 @@ export default function EmployeePanel({
               </h3>
               <p>
                 Отмечена отгрузка {session.view.matched} из {session.view.count}{' '}
-                позиций. Одна позиция остаётся в подборе и не включена в оплату
-                и отгрузку.
+                позиций.{' '}
+                {session.view.pending > 0 &&
+                  `Не включено в оплату и отгрузку: ${session.view.pending}.`}
               </p>
             </div>
           ) : (
@@ -298,17 +236,18 @@ export default function EmployeePanel({
                 )}
                 {stage === 'preparing' && (
                   <p>
-                    Отмечается отгрузка {session.view.matched} позиций. Одна
-                    остаётся в подборе.
+                    Отмечается отгрузка {session.view.matched} позиций.{' '}
+                    {session.view.pending > 0 &&
+                      `В подборе: ${session.view.pending}.`}
                   </p>
                 )}
                 <button
                   type="button"
                   className="employee-button employee-primary"
                   ref={advanceButton}
-                  disabled={busy || error !== null}
+                  disabled={blocked || cannotIssue}
                   onClick={(event) => {
-                    if (busy || error !== null) return;
+                    if (blocked || cannotIssue) return;
                     pendingFocus.current =
                       document.activeElement === event.currentTarget &&
                       session.sessionId
@@ -323,11 +262,31 @@ export default function EmployeePanel({
                 >
                   {nextAction[stage]}
                 </button>
+                {cannotIssue && (
+                  <p className="employee-warning">
+                    Для выставления счёта подберите хотя бы одну позицию.
+                  </p>
+                )}
+                {stage === 'invoiced' && (
+                  <button
+                    type="button"
+                    className="employee-button employee-secondary"
+                    disabled={blocked}
+                    onClick={() => {
+                      if (!blocked) {
+                        pendingFocus.current = null;
+                        onCancelInvoice();
+                      }
+                    }}
+                  >
+                    Отозвать счёт
+                  </button>
+                )}
               </div>
             )
           )}
         </section>
-        <FinancialSummary snapshot={session} />
+        {invoicePanel}
       </div>
       <div className="employee-actions">
         <button
@@ -369,7 +328,90 @@ export default function EmployeePanel({
           <StepList snapshot={session} />
         </details>
       </section>
-      <History snapshot={session} />
+      <div
+        className="employee-items-toolbar"
+        ref={positionsHeading}
+        tabIndex={-1}
+      >
+        <p className="employee-muted">
+          {editable
+            ? stage === 'received'
+              ? 'Добавляйте и уточняйте товары заявки. Предложения поставщиков доступны на этапе подбора.'
+              : 'Добавляйте товары, уточняйте количество и предложения поставщиков.'
+            : stage === 'invoiced'
+              ? 'Для изменения товаров сначала отзовите неоплаченный счёт.'
+              : 'После подтверждения оплаты товары и счёт нельзя изменять.'}
+        </p>
+        {editable && (
+          <button
+            type="button"
+            className="employee-button employee-primary"
+            disabled={blocked || session.view.count >= 100}
+            onClick={() => openEditor('add', null)}
+          >
+            Добавить товар
+          </button>
+        )}
+        {editable && session.view.count >= 100 && (
+          <p className="employee-muted">Достигнут предел в 100 позиций.</p>
+        )}
+      </div>
+      <Positions
+        items={session.view.items}
+        renderActions={
+          editable
+            ? (item) => (
+                <>
+                  <button
+                    type="button"
+                    className="employee-button employee-secondary"
+                    disabled={blocked}
+                    aria-label={`Редактировать позицию ${item.id}`}
+                    onClick={() => openEditor('edit', item)}
+                  >
+                    Редактировать
+                  </button>
+                  <button
+                    type="button"
+                    className="employee-button employee-secondary employee-remove"
+                    disabled={blocked}
+                    aria-label={`Удалить позицию ${item.id}`}
+                    onClick={() => openEditor('remove', item)}
+                  >
+                    Удалить
+                  </button>
+                </>
+              )
+            : undefined
+        }
+      />
+      {activeDraft && (
+        <ItemEditor
+          draft={activeDraft}
+          snapshot={snapshot}
+          busy={busy}
+          error={error}
+          onAdd={onAddItem}
+          onEdit={onEditItem}
+          onRemove={onRemoveItem}
+          onRefresh={onRefresh}
+          onClose={() => {
+            const trigger = editorTrigger.current;
+            editorTrigger.current = null;
+            setDraft(null);
+            requestAnimationFrame(() => {
+              if (
+                document.activeElement !== document.body &&
+                document.activeElement !== document.documentElement
+              )
+                return;
+              if (trigger?.isConnected && !trigger.matches(':disabled'))
+                trigger.focus();
+              else positionsHeading.current?.focus();
+            });
+          }}
+        />
+      )}
     </div>
   );
 }

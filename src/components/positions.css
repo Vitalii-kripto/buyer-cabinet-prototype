@@ -252,3 +252,16 @@
     display: none;
   }
 }
+
+.positions-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.positions-row-actions .employee-button {
+  font-size: var(--font-size-sm);
+  padding: var(--space-2);
+  min-height: var(--target-min);
+  max-width: 100%;
+}

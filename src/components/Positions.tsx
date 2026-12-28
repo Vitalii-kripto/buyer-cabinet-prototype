@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { CheckCircle, Clock } from 'lucide-react';
 import { moneyText } from '../order-format';
 import type { Item } from '../types';
@@ -72,7 +73,12 @@ function Shipping({ item }: { item: Item }) {
   );
 }
 
-function PositionsTable({ items }: { items: readonly Item[] }) {
+type PositionsProps = {
+  items: readonly Item[];
+  renderActions?: (item: Item) => ReactNode;
+};
+
+function PositionsTable({ items, renderActions }: PositionsProps) {
   return (
     <div className="positions-desktop">
       <table className="positions-table">
@@ -111,7 +117,14 @@ function PositionsTable({ items }: { items: readonly Item[] }) {
               <th scope="row" className="positions-row-id">
                 {item.id}
               </th>
-              <td>{item.clientName}</td>
+              <td>
+                {item.clientName}
+                {renderActions && (
+                  <div className="positions-row-actions">
+                    {renderActions(item)}
+                  </div>
+                )}
+              </td>
               <td>
                 <Supplier item={item} />
                 <PositionStatus status={item.status} />
@@ -136,7 +149,7 @@ function PositionsTable({ items }: { items: readonly Item[] }) {
   );
 }
 
-function PositionCards({ items }: { items: readonly Item[] }) {
+function PositionCards({ items, renderActions }: PositionsProps) {
   return (
     <ul className="positions-mobile" role="list">
       {items.map((item) => (
@@ -183,13 +196,16 @@ function PositionCards({ items }: { items: readonly Item[] }) {
               </dd>
             </div>
           </dl>
+          {renderActions && (
+            <div className="positions-row-actions">{renderActions(item)}</div>
+          )}
         </li>
       ))}
     </ul>
   );
 }
 
-export default function Positions({ items }: { items: readonly Item[] }) {
+export default function Positions({ items, renderActions }: PositionsProps) {
   const matched = items.filter((item) => item.status === 'matched').length;
   const pending = items.length - matched;
   return (
@@ -212,8 +228,8 @@ export default function Positions({ items }: { items: readonly Item[] }) {
               — означает, что цена или сумма ещё не определена.
             </p>
           )}
-          <PositionsTable items={items} />
-          <PositionCards items={items} />
+          <PositionsTable items={items} renderActions={renderActions} />
+          <PositionCards items={items} renderActions={renderActions} />
         </>
       )}
     </section>

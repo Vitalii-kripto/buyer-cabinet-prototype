@@ -1,6 +1,11 @@
 import { z } from 'zod';
-import { snapshotSchema, demoSessionSchema } from './types';
-import type { Stage, Snapshot, DemoSession } from './types';
+import { snapshotSchema, demoSessionSchema, originalPdfSha } from './types';
+import type {
+  Snapshot,
+  DemoSession,
+  AddItemInput,
+  PatchItemInput,
+} from './types';
 export type {
   Stage,
   Item,
@@ -8,6 +13,10 @@ export type {
   Snapshot,
   DemoSession,
   HistoryEntry,
+  AddItemInput,
+  OfferInput,
+  PatchItemInput,
+  InvoiceDocument,
 } from './types';
 
 export class ApiError extends Error {
@@ -19,7 +28,7 @@ export class ApiError extends Error {
     this.name = 'ApiError';
   }
 }
-const prefix = '/api/v1';
+const prefix = '/api/v2';
 async function request<T>(
   path: string,
   consume: (r: Response) => Promise<T>,
@@ -94,19 +103,6 @@ function sessionPath(id: string) {
 function verify(condition: unknown): asserts condition {
   if (!condition) throw new ApiError(502, 'INVALID_RESPONSE');
 }
-export async function getDemo(
-  stage: Stage,
-  signal?: AbortSignal,
-): Promise<Snapshot> {
-  const s = await request(
-    '/demo?stage=' + encodeURIComponent(stage),
-    json(snapshotSchema),
-    {},
-    signal,
-  );
-  verify(s.sessionId === null && s.stage === stage);
-  return s;
-}
 export async function createSession(
   initialStage: 'received' | 'matching',
   signal?: AbortSignal,
@@ -134,20 +130,104 @@ export async function getSession(
   verify(s.sessionId === sessionId);
   return s;
 }
-export async function advance(
-  sessionId: string,
-  employeeToken: string,
-  expectedRevision: number,
+async function mutate(
+  id: string,
+  revision: number,
+  path: string,
+  options: RequestInit,
   signal?: AbortSignal,
+  noOp = false,
 ): Promise<Snapshot> {
   const s = await request(
-    sessionPath(sessionId) + '/advance',
+    sessionPath(id) + path,
     json(snapshotSchema),
-    post({ expectedRevision }, employeeToken),
+    options,
     signal,
   );
-  verify(s.sessionId === sessionId && s.revision === expectedRevision + 1);
+  verify(
+    s.sessionId === id &&
+      (s.revision === revision + 1 || (noOp && s.revision === revision)),
+  );
   return s;
+}
+export function advance(
+  id: string,
+  token: string,
+  expectedRevision: number,
+  confirmed = false,
+  signal?: AbortSignal,
+) {
+  return mutate(
+    id,
+    expectedRevision,
+    '/advance',
+    post({ expectedRevision, confirmed }, token),
+    signal,
+  );
+}
+export function addItem(
+  id: string,
+  token: string,
+  input: AddItemInput,
+  expectedRevision: number,
+  signal?: AbortSignal,
+) {
+  return mutate(
+    id,
+    expectedRevision,
+    '/items',
+    post({ ...input, expectedRevision }, token),
+    signal,
+  );
+}
+export function editItem(
+  id: string,
+  token: string,
+  itemId: number,
+  input: PatchItemInput,
+  expectedRevision: number,
+  signal?: AbortSignal,
+) {
+  return mutate(
+    id,
+    expectedRevision,
+    '/items/' + encodeURIComponent(itemId),
+    { ...post({ ...input, expectedRevision }, token), method: 'PATCH' },
+    signal,
+    true,
+  );
+}
+export function removeItem(
+  id: string,
+  token: string,
+  itemId: number,
+  expectedRevision: number,
+  signal?: AbortSignal,
+) {
+  return mutate(
+    id,
+    expectedRevision,
+    '/items/' +
+      encodeURIComponent(itemId) +
+      '?expectedRevision=' +
+      encodeURIComponent(expectedRevision),
+    { method: 'DELETE', headers: auth(token) },
+    signal,
+  );
+}
+export function cancelInvoice(
+  id: string,
+  token: string,
+  expectedRevision: number,
+  signal?: AbortSignal,
+) {
+  return mutate(
+    id,
+    expectedRevision,
+    '/invoice/cancel',
+    post({ expectedRevision, confirmed: true }, token),
+    signal,
+  );
 }
 export async function downloadInvoice(
   snapshot: Snapshot,
@@ -157,11 +237,11 @@ export async function downloadInvoice(
 ): Promise<void> {
   if (!snapshot.view.invoiceAvailable)
     throw new ApiError(409, 'INVOICE_UNAVAILABLE');
-  if (snapshot.sessionId && !token)
-    throw new ApiError(401, 'MISSING_CAPABILITY');
-  const path = snapshot.sessionId
-    ? sessionPath(snapshot.sessionId) + '/invoice'
-    : '/demo/invoice?stage=' + encodeURIComponent(snapshot.stage);
+  if (!token) throw new ApiError(401, 'MISSING_CAPABILITY');
+  const path = sessionPath(snapshot.sessionId) + '/invoice';
+  const invoice = snapshot.invoice;
+  if (!invoice.sha256 || !/^invoice-[A-Za-z0-9-]+\.pdf$/.test(invoice.filename))
+    throw new ApiError(502, 'INVALID_PDF');
   const blob = await request(
     path,
     async (r) => {
@@ -174,17 +254,27 @@ export async function downloadInvoice(
         new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
         (b) => b.toString(16).padStart(2, '0'),
       ).join('');
+      const header = new TextDecoder().decode(bytes.slice(0, 5));
       if (
-        bytes.byteLength !== 79481 ||
-        hash !==
-          '2ef1a0789df8505bd1e3615409a79b0af3f1978f07ba7931021730a383d8c7fd'
+        header !== '%PDF-' ||
+        hash !== invoice.sha256 ||
+        (invoice.status === 'preliminary' &&
+          (bytes.byteLength !== 79481 || hash !== originalPdfSha))
       )
         throw new ApiError(502, 'INVALID_PDF');
       return new Blob([bytes], { type: 'application/pdf' });
     },
-    { headers: snapshot.sessionId && token ? auth(token) : {} },
+    { headers: auth(token) },
     signal,
   );
+  const latest = await getSession(snapshot.sessionId, token, signal);
+  if (
+    latest.revision !== snapshot.revision ||
+    latest.invoice.documentId !== invoice.documentId ||
+    latest.invoice.sha256 !== invoice.sha256 ||
+    !latest.view.invoiceAvailable
+  )
+    throw new ApiError(409, 'STALE_INVOICE');
   if (signal?.aborted || (isCurrent && !isCurrent()))
     throw new ApiError(0, 'ABORTED');
   const url = URL.createObjectURL(blob);
